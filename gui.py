@@ -986,10 +986,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="center")
         self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"), anchor="center")
 
-        self.bpm_tree.column("title", width=130, minwidth=85, anchor="w", stretch=True)
-        self.bpm_tree.column("artist", width=80, minwidth=45, anchor="w", stretch=True)
-        self.bpm_tree.column("bpm", width=160, minwidth=110, anchor="e", stretch=False)
-        self.bpm_tree.column("offset", width=78, minwidth=68, anchor="e", stretch=False)
+        self.bpm_tree.column("title", width=155, minwidth=85, anchor="center", stretch=True)
+        self.bpm_tree.column("artist", width=95, minwidth=50, anchor="center", stretch=True)
+        self.bpm_tree.column("bpm", width=155, minwidth=105, anchor="center", stretch=True)
+        self.bpm_tree.column("offset", width=78, minwidth=68, anchor="center", stretch=True)
 
         self.bpm_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
         self.bpm_tree.bind("<<TreeviewSelect>>", self._on_bpm_row_selected)
@@ -1014,21 +1014,20 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             corner_radius=12,
             border_width=1,
             border_color=("#DFCAB2", "#454034"),
-            fg_color=("#F8F1E3", "#181612"),
+            fg_color=("#FDFCF8", "#181612"),
         )
         detail_frame.grid(row=0, column=1, sticky="nsew", padx=(4, 0), pady=0)
         detail_frame.grid_columnconfigure(0, weight=1)
         detail_frame.grid_rowconfigure(0, weight=1)
 
-        # Row 0: Full-height BPM Timeline Table (generous font & row height for easy clicking)
+        # Row 0: Full-height BPM Timeline Table (aligned flush with the left track table)
         timeline_table_frame = ctk.CTkFrame(
             detail_frame,
-            corner_radius=10,
-            border_width=1,
-            border_color=("#DFCAB2", "#454034"),
-            fg_color=("#FDFCF8", "#181612"),
+            corner_radius=0,
+            border_width=0,
+            fg_color="transparent",
         )
-        timeline_table_frame.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 6))
+        timeline_table_frame.grid(row=0, column=0, sticky="nsew", padx=0, pady=(0, 4))
         timeline_table_frame.grid_columnconfigure(0, weight=1)
         timeline_table_frame.grid_rowconfigure(0, weight=1)
 
@@ -1048,13 +1047,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_timeline_tree.heading("beat", text=self.i18n.t("bpm_tl_col_beat"), anchor="center")
         self.bpm_timeline_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="center")
 
-        self.bpm_timeline_tree.column("num", width=32, minwidth=28, anchor="e", stretch=False)
-        self.bpm_timeline_tree.column("time", width=155, minwidth=115, anchor="w", stretch=True)
-        self.bpm_timeline_tree.column("measure", width=105, minwidth=75, anchor="w", stretch=True)
-        self.bpm_timeline_tree.column("beat", width=68, minwidth=60, anchor="e", stretch=False)
-        self.bpm_timeline_tree.column("bpm", width=76, minwidth=70, anchor="e", stretch=False)
+        self.bpm_timeline_tree.column("num", width=42, minwidth=34, anchor="center", stretch=True)
+        self.bpm_timeline_tree.column("time", width=155, minwidth=115, anchor="center", stretch=True)
+        self.bpm_timeline_tree.column("measure", width=105, minwidth=75, anchor="center", stretch=True)
+        self.bpm_timeline_tree.column("beat", width=72, minwidth=60, anchor="center", stretch=True)
+        self.bpm_timeline_tree.column("bpm", width=80, minwidth=70, anchor="center", stretch=True)
 
-        self.bpm_timeline_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
+        self.bpm_timeline_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=(6, 0))
         self.bpm_timeline_tree.bind("<ButtonRelease-1>", self._on_bpm_timeline_clicked)
         self.bpm_timeline_tree.bind("<Configure>", self._schedule_table_elision)
         self.bpm_timeline_tree.bind("<ButtonRelease-1>", self._schedule_table_elision, add="+")
@@ -1069,7 +1068,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             command=self.bpm_timeline_tree.yview,
         )
         self.bpm_timeline_tree.configure(yscrollcommand=self.bpm_timeline_scroll.set)
-        self.bpm_timeline_scroll.grid(row=0, column=1, sticky="ns", pady=6, padx=(2, 4))
+        self.bpm_timeline_scroll.grid(row=0, column=1, sticky="ns", pady=(6, 0), padx=(2, 4))
 
         self._apply_treeview_theme()
 
