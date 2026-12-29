@@ -393,6 +393,22 @@ def _window_tempo_scores(
     return scores
 
 
+HALF_INT_SNAP_TOLERANCE = 0.025  # Snaps .98/.99/.01/.02 -> .00 and .48/.49/.51/.52 -> .50
+HALF_INT_SNAP_MIN_SCORE_RATIO = 0.90
+
+
+def snap_near_half_bpm(bpm: float, tolerance: float = HALF_INT_SNAP_TOLERANCE) -> float:
+    """
+    Snaps a BPM value to the nearest .00 or .50 when within `tolerance` BPM
+    (e.g. .98/.99/.01/.02 -> .00 and .48/.49/.51/.52 -> .50), leaving other
+    decimal tempos untouched.
+    """
+    snapped = round(bpm * 2.0) / 2.0
+    if abs(bpm - snapped) <= tolerance:
+        return round(snapped, 2)
+    return round(bpm, 2)
+
+
 def _refine_segment_bpm(
     onset_slice: np.ndarray,
     approx_bpm: float,
@@ -404,7 +420,7 @@ def _refine_segment_bpm(
     """
     n = len(onset_slice)
     if n < int(1.5 * FPS):
-        return round(approx_bpm, 2), 0.5
+        return snap_near_half_bpm(approx_bpm), 0.5
 
     # Coarse-to-fine grid search around approx_bpm
     lo = max(55.0, approx_bpm - search_radius)
@@ -415,14 +431,21 @@ def _refine_segment_bpm(
     best_score = -1.0
 
     t_frames = np.arange(n, dtype=np.float64)
+    # Keep bin count fixed across the search so small tempo steps don't cause
+    # discrete bin-count jumps in the phase histogram score.
+    ref_period = (60.0 * FPS) / max(55.0, min(250.0, approx_bpm))
+    n_bins = max(16, int(round(ref_period * 2)))
 
     def _grid_score(cand_bpm: float) -> float:
         period = (60.0 * FPS) / cand_bpm
-        # Check beat alignment via phase histogram (folded onset energy modulo period)
-        n_bins = max(16, int(round(period * 2)))
-        phases = (t_frames % period) / period
-        bin_idx = np.minimum(n_bins - 1, (phases * n_bins).astype(np.int32))
-        hist = np.bincount(bin_idx, weights=onset_slice, minlength=n_bins)
+        # Phase histogram with linear splatting between adjacent bins
+        # so small tempo steps vary smoothly without bin-edge jitter.
+        pos = ((t_frames % period) / period) * n_bins
+        bin0 = np.floor(pos).astype(np.int32) % n_bins
+        frac = pos - np.floor(pos)
+        bin1 = (bin0 + 1) % n_bins
+        hist = np.bincount(bin0, weights=onset_slice * (1.0 - frac), minlength=n_bins)
+        hist += np.bincount(bin1, weights=onset_slice * frac, minlength=n_bins)
         # Smooth circularly with 3-tap kernel to tolerate tiny timing jitter
         smooth = 0.25 * np.roll(hist, -1) + 0.50 * hist + 0.25 * np.roll(hist, 1)
         # Peak-to-mean ratio measures how sharply onsets lock to this exact tempo
@@ -444,9 +467,21 @@ def _refine_segment_bpm(
             best_score = sc
             best_bpm = float(cand)
 
+    # Snap near-.00 and near-.50 values (e.g. .98/.99/.01/.02 and .48/.49/.51/.52)
+    # when the clean grid tempo matches the onset alignment closely, avoiding
+    # end-of-song drift from tiny quantization errors while preserving genuine
+    # non-half-integer decimals (e.g. .25, .33, .75).
+    refined_bpm = round(best_bpm, 2)
+    snapped_bpm = snap_near_half_bpm(refined_bpm)
+    if snapped_bpm != refined_bpm:
+        snapped_score = _grid_score(snapped_bpm)
+        if snapped_score >= best_score * HALF_INT_SNAP_MIN_SCORE_RATIO:
+            refined_bpm = snapped_bpm
+            best_score = max(best_score, snapped_score)
+
     # Confidence normalized roughly to [0, 1]
     confidence = min(1.0, max(0.0, (best_score - 1.2) / 3.0))
-    return round(best_bpm, 2), confidence
+    return refined_bpm, confidence
 
 
 def detect_bpm_segments(
