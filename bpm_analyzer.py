@@ -24,6 +24,37 @@ FFT_SIZE = 1024
 HOP_SIZE = 256
 FPS = SAMPLE_RATE / HOP_SIZE  # 86.1328125 frames/sec
 
+# Viable StepMania snaps: each measure has 4 beats, so snap 1/N = (4 / N) beats.
+STEPMANIA_SNAPS = {
+    "1/4": 1.0,
+    "1/8": 0.5,
+    "1/12": 1.0 / 3.0,
+    "1/16": 0.25,
+    "1/24": 1.0 / 6.0,
+    "1/32": 0.125,
+    "1/48": 1.0 / 12.0,
+    "1/64": 0.0625,
+    "1/192": 1.0 / 48.0,
+}
+STEPMANIA_SNAP_NAMES = list(STEPMANIA_SNAPS.keys())
+
+
+def quantize_beat(beat: float, snap: str = "1/4") -> float:
+    """Quantizes a beat position to the given StepMania snap (e.g. '1/4', '1/16', '1/192')."""
+    step = STEPMANIA_SNAPS.get(snap, 1.0)
+    return round(max(0.0, beat) / step) * step
+
+
+def beat_to_measure_beat(beat: float) -> Tuple[int, float]:
+    """Converts a 0-based beat index to (measure, beat_in_measure), 4 beats per measure."""
+    b = max(0.0, beat)
+    measure = int((b + 1e-9) // 4.0)
+    beat_in_measure = max(0.0, b - measure * 4.0)
+    if beat_in_measure >= 4.0 - 1e-7:
+        measure += 1
+        beat_in_measure = 0.0
+    return measure, beat_in_measure
+
 
 @dataclass
 class BpmSegment:
@@ -60,11 +91,18 @@ class TrackBpmResult:
             return f"{self.primary_bpm:.2f} ({self.min_bpm:.1f}–{self.max_bpm:.1f})"
         return f"{self.primary_bpm:.2f}"
 
-    def format_sm_bpms(self, multiplier: float = 1.0) -> str:
-        """Formats segments as StepMania-style #BPMS string (beat 0.000 aligned to first_beat_sec)."""
+    def compute_segment_beats(
+        self,
+        multiplier: float = 1.0,
+        snap: str = "1/4",
+    ) -> List[Tuple[BpmSegment, float, int, float]]:
+        """
+        Computes (segment, total_beat, measure, beat_in_measure) for each BPM segment,
+        with beat 0.000000 anchored to first_beat_sec and quantized to the given StepMania snap.
+        """
         if not self.segments:
-            return f"0.000={self.primary_bpm * multiplier:.3f}"
-        parts = []
+            return []
+        result: List[Tuple[BpmSegment, float, int, float]] = []
         current_beat = 0.0
         for idx, seg in enumerate(self.segments):
             if idx == 0:
@@ -73,15 +111,32 @@ class TrackBpmResult:
                 prev = self.segments[idx - 1]
                 prev_start = max(prev.start_sec, self.first_beat_sec) if idx == 1 else prev.start_sec
                 dur = max(0.0, seg.start_sec - prev_start)
-                current_beat += (dur * (prev.bpm * multiplier)) / 60.0
-                # Snap to nearest quarter beat for readability
-                beat_pos = round(current_beat * 4.0) / 4.0
+                raw_beat = current_beat + (dur * (prev.bpm * multiplier)) / 60.0
+                beat_pos = quantize_beat(raw_beat, snap=snap)
                 current_beat = beat_pos
-            parts.append(f"{beat_pos:.3f}={seg.bpm * multiplier:.3f}")
-        return ",".join(parts)
+            measure, beat_in_m = beat_to_measure_beat(beat_pos)
+            result.append((seg, beat_pos, measure, beat_in_m))
+        return result
 
-    def format_summary_text(self, multiplier: float = 1.0, scale_label: str = "") -> str:
-        """Human-readable copyable summary."""
+    def format_sm_bpms(self, multiplier: float = 1.0, snap: str = "1/4") -> str:
+        """
+        Formats segments as StepMania #BPMS block with 6 decimal places and one entry per line:
+        #BPMS:0.000000=135.000000,
+        68.000000=93.000000;
+        """
+        seg_beats = self.compute_segment_beats(multiplier=multiplier, snap=snap)
+        if not seg_beats:
+            return f"#BPMS:0.000000={self.primary_bpm * multiplier:.6f};"
+        entries = [f"{beat_pos:.6f}={seg.bpm * multiplier:.6f}" for seg, beat_pos, _, _ in seg_beats]
+        return "#BPMS:" + ",\n".join(entries) + ";"
+
+    def format_summary_text(
+        self,
+        multiplier: float = 1.0,
+        scale_label: str = "",
+        snap: str = "1/4",
+    ) -> str:
+        """Human-readable copyable summary including Measures, Beats, and StepMania #BPMS."""
         lines = [
             f"Title: {self.title}",
         ]
@@ -93,18 +148,18 @@ class TrackBpmResult:
             f"1st Beat: {self.first_beat_sec:.3f} s ({self.first_beat_sec * 1000.0:.1f} ms)",
             f"Suggested Offset (#OFFSET): {self.suggested_offset_sec:.3f}",
         ])
+        seg_beats = self.compute_segment_beats(multiplier=multiplier, snap=snap)
         if self.is_multi_bpm:
             lines.append(
-                f"BPM Range: {self.min_bpm * multiplier:.2f} – {self.max_bpm * multiplier:.2f} ({len(self.segments)} segments)"
+                f"BPM Range: {self.min_bpm * multiplier:.2f} – {self.max_bpm * multiplier:.2f} ({len(self.segments)} segments, snap {snap})"
             )
             lines.append("BPM Timeline:")
-            for seg in self.segments:
+            for seg, beat_pos, measure, beat_in_m in seg_beats:
                 lines.append(
-                    f"  {_format_mmss(seg.start_sec)} – {_format_mmss(seg.end_sec)} : {seg.bpm * multiplier:.2f} BPM"
+                    f"  {_format_mmss(seg.start_sec)} – {_format_mmss(seg.end_sec)} | "
+                    f"M{measure} B{beat_in_m:.3f} (Beat {beat_pos:.3f}) : {seg.bpm * multiplier:.2f} BPM"
                 )
-            lines.append(f"#BPMS:{self.format_sm_bpms(multiplier=multiplier)};")
-        else:
-            lines.append(f"#BPMS:0.000={self.primary_bpm * multiplier:.3f};")
+        lines.append(self.format_sm_bpms(multiplier=multiplier, snap=snap))
         return "\n".join(lines)
 
 
@@ -574,6 +629,24 @@ def detect_bpm_segments(
                 )
                 continue
         merged.append(seg)
+
+    # Song-wide octave harmonization: if any segment is an exact 1:2 half-tempo of the
+    # song's dominant (longest) segment (e.g. 67.50 BPM intro vs 135.00 BPM main body),
+    # re-refine it at 2x so the song stays in a consistent tempo octave.
+    if len(merged) > 1:
+        dominant = max(merged, key=lambda s: s.end_sec - s.start_sec)
+        if dominant.bpm <= 220.0:
+            for idx, seg in enumerate(merged):
+                if abs(2.0 * seg.bpm - dominant.bpm) <= 2.0:
+                    i0 = max(0, int(round(seg.start_sec * FPS)))
+                    i1 = min(n_frames, int(round(seg.end_sec * FPS)))
+                    exact_bpm, conf = _refine_segment_bpm(onset[i0:i1], dominant.bpm)
+                    merged[idx] = BpmSegment(
+                        start_sec=seg.start_sec,
+                        end_sec=seg.end_sec,
+                        bpm=exact_bpm,
+                        confidence=conf,
+                    )
 
     return merged
 

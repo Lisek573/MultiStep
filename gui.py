@@ -20,6 +20,7 @@ from tkinterdnd2 import TkinterDnD, DND_ALL, DND_FILES, DND_TEXT
 
 from bpm_analyzer import (
     BpmAnalyzerRunner,
+    STEPMANIA_SNAP_NAMES,
     TrackBpmResult,
     collect_supported_files,
     _format_mmss,
@@ -75,6 +76,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._bpm_results: Dict[str, TrackBpmResult] = {}
         self._selected_bpm_iid: Optional[str] = None
         self._bpm_multiplier: float = 1.0
+        self._bpm_snap: str = "1/4"
         self._bpm_run_id: int = 0
         self.bpm_runner = BpmAnalyzerRunner(
             on_track_done=self._on_bpm_track_done,
@@ -624,17 +626,38 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.bpm_detail_summary_lbl.grid(row=0, column=0, sticky="w")
 
-        # 0.5x / 1x / 2x multiplier selector for half/double-time adjustment
+        # Right controls on details row: Snap selector + 0.5x/1x/2x multiplier
+        detail_right = ctk.CTkFrame(vals_row, fg_color="transparent")
+        detail_right.grid(row=0, column=1, sticky="e", padx=(8, 0))
+
+        self.bpm_snap_lbl = ctk.CTkLabel(
+            detail_right,
+            text=self.i18n.t("bpm_lbl_snap"),
+            font=ctk.CTkFont(size=11),
+            text_color=("#6D5D4B", "#A3A3A3"),
+        )
+        self.bpm_snap_lbl.pack(side="left", padx=(0, 4))
+
+        self.bpm_snap_menu = ctk.CTkOptionMenu(
+            detail_right,
+            values=STEPMANIA_SNAP_NAMES,
+            width=76,
+            height=26,
+            command=self._on_bpm_snap_changed,
+        )
+        self.bpm_snap_menu.set(self._bpm_snap)
+        self.bpm_snap_menu.pack(side="left", padx=(0, 8))
+
         self.bpm_mult_var = tk.StringVar(value="1×")
         self.bpm_mult_seg = ctk.CTkSegmentedButton(
-            vals_row,
+            detail_right,
             values=["½×", "1×", "2×"],
             variable=self.bpm_mult_var,
             command=self._on_bpm_multiplier_changed,
-            width=120,
+            width=114,
             height=26,
         )
-        self.bpm_mult_seg.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self.bpm_mult_seg.pack(side="left")
 
         # Copy buttons row
         copy_row = ctk.CTkFrame(detail_frame, fg_color="transparent")
@@ -1110,6 +1133,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.bpm_tree.heading("first_beat", text=self.i18n.t("bpm_col_first_beat"))
             self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"))
             self.bpm_timeline_lbl.configure(text=self.i18n.t("bpm_lbl_timeline"))
+            self.bpm_snap_lbl.configure(text=self.i18n.t("bpm_lbl_snap"))
             self.bpm_copy_bpm_btn.configure(text=self.i18n.t("bpm_btn_copy_bpm"))
             self.bpm_copy_beat_btn.configure(text=self.i18n.t("bpm_btn_copy_beat"))
             self.bpm_copy_offset_btn.configure(text=self.i18n.t("bpm_btn_copy_offset"))
@@ -1366,6 +1390,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             return f"{p:.2f} ({res.min_bpm * m:.1f}–{res.max_bpm * m:.1f})"
         return f"{p:.2f}"
 
+    def _on_bpm_snap_changed(self, choice: str):
+        self._bpm_snap = choice
+        self._render_selected_bpm_details()
+
     def _on_bpm_multiplier_changed(self, choice: str):
         mult_map = {"½×": 0.5, "1×": 1.0, "2×": 2.0}
         self._bpm_multiplier = mult_map.get(choice, 1.0)
@@ -1427,11 +1455,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         for btn in copy_btns:
             btn.configure(state="normal")
 
+        seg_beats = res.compute_segment_beats(multiplier=m, snap=self._bpm_snap)
         if res.is_multi_bpm:
             lines = []
-            for idx, seg in enumerate(res.segments, start=1):
+            for idx, (seg, beat_pos, measure, beat_in_m) in enumerate(seg_beats, start=1):
                 lines.append(
-                    f"{idx:2d}.  {_format_mmss(seg.start_sec)} – {_format_mmss(seg.end_sec)}   →   {seg.bpm * m:.2f} BPM"
+                    f"{idx:2d}.  {_format_mmss(seg.start_sec)} – {_format_mmss(seg.end_sec)}  |  "
+                    f"M{measure} B{beat_in_m:.3f} (Beat {beat_pos:.3f})  →  {seg.bpm * m:.2f} BPM"
                 )
             self.bpm_timeline_box.insert("1.0", "\n".join(lines))
         else:
@@ -1439,7 +1469,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             end_str = _format_mmss(seg.end_sec) if seg else _format_mmss(res.duration_sec)
             self.bpm_timeline_box.insert(
                 "1.0",
-                f"{self.i18n.t('bpm_single_tempo')}:  0:00.000 – {end_str}   →   {bpm_val:.2f} BPM",
+                f"{self.i18n.t('bpm_single_tempo')}:  0:00.000 – {end_str}  |  M0 B0.000 (Beat 0.000)  →  {bpm_val:.2f} BPM",
             )
         self.bpm_timeline_box.configure(state="disabled")
 
@@ -1472,9 +1502,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _copy_selected_sm(self):
         res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
         if res and not res.error:
-            bpms_str = res.format_sm_bpms(multiplier=self._bpm_multiplier)
-            payload = f"#OFFSET:{res.suggested_offset_sec:.3f};\n#BPMS:{bpms_str};"
-            self._copy_to_clipboard(payload, "#OFFSET + #BPMS")
+            payload = res.format_sm_bpms(multiplier=self._bpm_multiplier, snap=self._bpm_snap)
+            self._copy_to_clipboard(payload, f"#BPMS (snap {self._bpm_snap})")
 
     def _copy_selected_all(self):
         res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
@@ -1482,6 +1511,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             payload = res.format_summary_text(
                 multiplier=self._bpm_multiplier,
                 scale_label=self.bpm_mult_var.get(),
+                snap=self._bpm_snap,
             )
             self._copy_to_clipboard(payload, res.title)
 
