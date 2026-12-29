@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 import customtkinter as ctk
 from PIL import Image
@@ -38,6 +38,107 @@ def get_resource_path(relative_path: str) -> str:
     except Exception:
         base_path = os.path.abspath(os.path.dirname(__file__))
     return os.path.join(base_path, relative_path)
+
+
+class Tooltip:
+    """Lightweight theme-aware hover tooltip matching the Lisia Nora palette."""
+
+    def __init__(self, widget, text_fn: Callable[[], str], delay_ms: int = 350):
+        self.widget = widget
+        self.text_fn = text_fn
+        self.delay_ms = delay_ms
+        self._after_id: Optional[str] = None
+        self._tip_win: Optional[tk.Toplevel] = None
+        self._bind_widget(widget)
+
+    def _bind_widget(self, w):
+        targets = []
+        if hasattr(w, "_buttons_dict") and isinstance(w._buttons_dict, dict):
+            targets.extend(w._buttons_dict.values())
+        elif hasattr(w, "_textbox"):
+            targets.append(w._textbox)
+        else:
+            targets.append(w)
+
+        for t in targets:
+            try:
+                t.bind("<Enter>", self._schedule, add="+")
+                t.bind("<Leave>", self._hide, add="+")
+                t.bind("<ButtonPress>", self._hide, add="+")
+                t.bind("<Destroy>", self._hide, add="+")
+            except Exception:
+                pass
+
+    def _schedule(self, _event=None):
+        self._cancel()
+        self._after_id = self.widget.after(self.delay_ms, self._show)
+
+    def _cancel(self):
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+
+    def _show(self):
+        self._after_id = None
+        text = (self.text_fn() or "").strip()
+        if not text:
+            return
+        try:
+            x = self.widget.winfo_rootx() + 12
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+        except Exception:
+            return
+
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        bg = "#201E19" if is_dark else "#FDFCF8"
+        fg = "#F3EADC" if is_dark else "#311C0F"
+        border = "#554225" if is_dark else "#DFCAB2"
+
+        self._hide()
+        win = tk.Toplevel(self.widget)
+        win.wm_overrideredirect(True)
+        try:
+            win.wm_attributes("-topmost", True)
+        except Exception:
+            pass
+        outer = tk.Frame(win, bg=border, padx=1, pady=1)
+        outer.pack()
+        lbl = tk.Label(
+            outer,
+            text=text,
+            justify="left",
+            bg=bg,
+            fg=fg,
+            font=("Segoe UI", 9),
+            wraplength=290,
+            padx=9,
+            pady=6,
+        )
+        lbl.pack()
+        win.update_idletasks()
+        # Keep tooltip inside screen bounds
+        sw = win.winfo_screenwidth()
+        sh = win.winfo_screenheight()
+        tw = win.winfo_reqwidth()
+        th = win.winfo_reqheight()
+        if x + tw > sw - 12:
+            x = max(12, sw - tw - 12)
+        if y + th > sh - 12:
+            y = max(12, self.widget.winfo_rooty() - th - 6)
+        win.wm_geometry(f"+{x}+{y}")
+        self._tip_win = win
+
+    def _hide(self, _event=None):
+        self._cancel()
+        if self._tip_win is not None:
+            try:
+                self._tip_win.destroy()
+            except Exception:
+                pass
+            self._tip_win = None
 
 
 class App(ctk.CTk, TkinterDnD.DnDWrapper):
@@ -107,6 +208,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._build_body()
         self._build_status_and_progress()
         self._setup_drag_and_drop()
+        self._attach_tooltips()
         self._refresh_localized_texts()
 
     # ----------------------------------------------------
@@ -192,31 +294,250 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         header_border.grid(row=1, column=0, sticky="ew")
 
     def _build_body(self):
-        """Builds tabs in multitool order: Convert, BPM Analyzer, Fetch (yt-dlp)."""
+        """Builds a single zero-jump card with reorderable segmented tab bar and stacked tab frames."""
         self._build_ffmpeg_banner()
 
-        self.tabview = ctk.CTkTabview(
+        self._tab_order: List[str] = list(
+            self.config_manager.get("tab_order", ["convert", "bpm", "download"])
+        )
+        self._tab_key_to_i18n: Dict[str, str] = {
+            "convert": "tab_convert",
+            "bpm": "tab_bpm",
+            "download": "tab_download",
+        }
+        self._active_tab: str = self._tab_order[0]
+        self._tab_buttons: Dict[str, ctk.CTkButton] = {}
+        self._tab_order_win: Optional[ctk.CTkToplevel] = None
+
+        self.main_card = ctk.CTkFrame(
             self,
             corner_radius=14,
             border_width=1,
             border_color=("#DFCAB2", "#454034"),
             fg_color=("#FDFCF8", "#201E19"),
-            segmented_button_fg_color=("#F1E2CF", "#2B2822"),
-            segmented_button_selected_color=("#FDFCF8", "#3D382E"),
-            segmented_button_selected_hover_color=("#FFFFFF", "#474136"),
-            segmented_button_unselected_color=("#F1E2CF", "#2B2822"),
-            segmented_button_unselected_hover_color=("#E8D5BD", "#343028"),
-            text_color=("#311C0F", "#F3EADC"),
         )
-        self.tabview.grid(row=2, column=0, sticky="nsew", padx=20, pady=(10, 6))
+        self.main_card.grid(row=2, column=0, sticky="nsew", padx=20, pady=(10, 6))
+        self.main_card.grid_columnconfigure(0, weight=1)
+        self.main_card.grid_rowconfigure(1, weight=1)
 
-        self.tab_convert = self.tabview.add(self.i18n.t("tab_convert"))
-        self.tab_bpm = self.tabview.add(self.i18n.t("tab_bpm"))
-        self.tab_download = self.tabview.add(self.i18n.t("tab_download"))
+        # Row 0: Tab header bar (centered .seg track + compact Order button on right)
+        tab_header = ctk.CTkFrame(self.main_card, fg_color="transparent")
+        tab_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
+        tab_header.grid_columnconfigure(0, weight=1)
+        tab_header.grid_columnconfigure(2, weight=1)
+
+        self.tab_bar_track = ctk.CTkFrame(
+            tab_header,
+            corner_radius=10,
+            fg_color=("#F1E2CF", "#2B2822"),
+        )
+        self.tab_bar_track.grid(row=0, column=1)
+
+        self.tab_order_btn = ctk.CTkButton(
+            tab_header,
+            text=self.i18n.t("btn_tab_order"),
+            width=74,
+            height=28,
+            corner_radius=8,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#775D4F", "#B9AB95"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._open_tab_order_dialog,
+        )
+        self.tab_order_btn.grid(row=0, column=2, sticky="e")
+
+        # Row 1: Stacked tab frames — all gridded at (0,0) simultaneously so tkraise() causes zero layout jump
+        self.tab_stack = ctk.CTkFrame(self.main_card, fg_color="transparent")
+        self.tab_stack.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self.tab_stack.grid_columnconfigure(0, weight=1)
+        self.tab_stack.grid_rowconfigure(0, weight=1)
+
+        self.tab_convert = ctk.CTkFrame(self.tab_stack, fg_color="transparent")
+        self.tab_bpm = ctk.CTkFrame(self.tab_stack, fg_color="transparent")
+        self.tab_download = ctk.CTkFrame(self.tab_stack, fg_color="transparent")
+        self._tab_frames: Dict[str, ctk.CTkFrame] = {
+            "convert": self.tab_convert,
+            "bpm": self.tab_bpm,
+            "download": self.tab_download,
+        }
+        for frame in self._tab_frames.values():
+            frame.grid(row=0, column=0, sticky="nsew")
 
         self._build_convert_tab()
         self._build_bpm_tab()
         self._build_download_tab()
+
+        self._rebuild_tab_bar()
+        self._select_tab(self._active_tab)
+
+    def _rebuild_tab_bar(self):
+        """Creates or reorders the segmented tab buttons according to self._tab_order."""
+        for child in self.tab_bar_track.winfo_children():
+            child.destroy()
+        self._tab_buttons.clear()
+
+        for idx, key in enumerate(self._tab_order):
+            btn = ctk.CTkButton(
+                self.tab_bar_track,
+                text=self.i18n.t(self._tab_key_to_i18n[key]),
+                width=140,
+                height=32,
+                corner_radius=8,
+                font=ctk.CTkFont(size=13, weight="bold"),
+                command=lambda k=key: self._select_tab(k),
+            )
+            pad_l = 4 if idx == 0 else 2
+            pad_r = 4 if idx == len(self._tab_order) - 1 else 2
+            btn.pack(side="left", padx=(pad_l, pad_r), pady=4)
+            self._tab_buttons[key] = btn
+
+        self._style_tab_buttons()
+
+    def _style_tab_buttons(self):
+        """Highlights the active tab with elevated panel surface (.seg > .on)."""
+        for key, btn in self._tab_buttons.items():
+            if key == self._active_tab:
+                btn.configure(
+                    fg_color=("#FDFCF8", "#3D382E"),
+                    hover_color=("#FFFFFF", "#474136"),
+                    text_color=("#311C0F", "#F3EADC"),
+                )
+            else:
+                btn.configure(
+                    fg_color="transparent",
+                    hover_color=("#E8D5BD", "#343028"),
+                    text_color=("#775D4F", "#B9AB95"),
+                )
+
+    def _select_tab(self, key: str):
+        """Switches active tab with zero geometry recalculation."""
+        if key not in self._tab_frames:
+            return
+        self._active_tab = key
+        self._tab_frames[key].tkraise()
+        self._style_tab_buttons()
+
+    def _open_tab_order_dialog(self):
+        """Opens a compact dialog to reorder tabs and persist the order."""
+        if self._tab_order_win is not None and self._tab_order_win.winfo_exists():
+            self._tab_order_win.lift()
+            self._tab_order_win.focus_force()
+            return
+
+        win = ctk.CTkToplevel(self)
+        win.title(self.i18n.t("tab_order_title"))
+        win.geometry("360x260")
+        win.resizable(False, False)
+        win.transient(self)
+        win.grab_set()
+        self._tab_order_win = win
+
+        # Center over parent window
+        self.update_idletasks()
+        px = self.winfo_rootx() + (self.winfo_width() - 360) // 2
+        py = self.winfo_rooty() + (self.winfo_height() - 260) // 2
+        win.geometry(f"360x260+{max(20, px)}+{max(20, py)}")
+
+        hint = ctk.CTkLabel(
+            win,
+            text=self.i18n.t("tab_order_hint"),
+            font=ctk.CTkFont(size=12),
+            text_color=("#775D4F", "#B9AB95"),
+            wraplength=320,
+            justify="left",
+            anchor="w",
+        )
+        hint.pack(fill="x", padx=18, pady=(16, 10))
+
+        rows_frame = ctk.CTkFrame(win, fg_color="transparent")
+        rows_frame.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+
+        def move_tab(idx: int, delta: int):
+            target = idx + delta
+            if 0 <= target < len(self._tab_order):
+                self._tab_order[idx], self._tab_order[target] = (
+                    self._tab_order[target],
+                    self._tab_order[idx],
+                )
+                self.config_manager.set("tab_order", list(self._tab_order))
+                self._rebuild_tab_bar()
+                render_rows()
+
+        def render_rows():
+            for child in rows_frame.winfo_children():
+                child.destroy()
+            for idx, key in enumerate(self._tab_order):
+                row = ctk.CTkFrame(
+                    rows_frame,
+                    corner_radius=10,
+                    border_width=1,
+                    border_color=("#DFCAB2", "#454034"),
+                    fg_color=("#FDFCF8", "#201E19"),
+                )
+                row.pack(fill="x", pady=4)
+
+                num_lbl = ctk.CTkLabel(
+                    row,
+                    text=f"{idx + 1}.",
+                    width=24,
+                    font=ctk.CTkFont(size=13, weight="bold"),
+                    text_color=("#775D4F", "#B9AB95"),
+                )
+                num_lbl.pack(side="left", padx=(10, 4), pady=7)
+
+                name_lbl = ctk.CTkLabel(
+                    row,
+                    text=self.i18n.t(self._tab_key_to_i18n[key]),
+                    font=ctk.CTkFont(size=13, weight="bold"),
+                    anchor="w",
+                )
+                name_lbl.pack(side="left", fill="x", expand=True, pady=7)
+
+                down_btn = ctk.CTkButton(
+                    row,
+                    text="↓",
+                    width=32,
+                    height=26,
+                    corner_radius=6,
+                    border_width=1,
+                    border_color=("#DFCAB2", "#454034"),
+                    fg_color=("#F8F1E3", "#2B2822"),
+                    hover_color=("#F1E2CF", "#38342C"),
+                    text_color=("#311C0F", "#F3EADC"),
+                    state="disabled" if idx == len(self._tab_order) - 1 else "normal",
+                    command=lambda i=idx: move_tab(i, 1),
+                )
+                down_btn.pack(side="right", padx=(4, 8), pady=6)
+
+                up_btn = ctk.CTkButton(
+                    row,
+                    text="↑",
+                    width=32,
+                    height=26,
+                    corner_radius=6,
+                    border_width=1,
+                    border_color=("#DFCAB2", "#454034"),
+                    fg_color=("#F8F1E3", "#2B2822"),
+                    hover_color=("#F1E2CF", "#38342C"),
+                    text_color=("#311C0F", "#F3EADC"),
+                    state="disabled" if idx == 0 else "normal",
+                    command=lambda i=idx: move_tab(i, -1),
+                )
+                up_btn.pack(side="right", padx=(4, 0), pady=6)
+
+        render_rows()
+
+        done_btn = ctk.CTkButton(
+            win,
+            text=self.i18n.t("btn_done"),
+            height=34,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=win.destroy,
+        )
+        done_btn.pack(fill="x", padx=18, pady=(4, 14))
 
     def _build_ffmpeg_banner(self):
         """Displays warning banner if FFmpeg is not found, offering 1-click download."""
@@ -256,14 +577,25 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _build_download_tab(self):
         """Constructs URL download controls."""
         tab = self.tab_download
+        tab.grid_columnconfigure(0, minsize=122)
         tab.grid_columnconfigure(1, weight=1)
+
+        # 0. Simple tab description
+        self.download_desc_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("tab_desc_download"),
+            font=ctk.CTkFont(size=12),
+            text_color=("#775D4F", "#B9AB95"),
+            anchor="w",
+        )
+        self.download_desc_lbl.grid(row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(2, 10))
 
         # 1. URL Row
         self.url_lbl = ctk.CTkLabel(tab, text=self.i18n.t("url_label"), font=ctk.CTkFont(size=13, weight="bold"))
-        self.url_lbl.grid(row=0, column=0, sticky="w", padx=10, pady=(12, 5))
+        self.url_lbl.grid(row=1, column=0, sticky="w", padx=10, pady=(4, 5))
 
         url_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        url_frame.grid(row=0, column=1, sticky="ew", padx=10, pady=(12, 5), columnspan=2)
+        url_frame.grid(row=1, column=1, sticky="ew", padx=10, pady=(4, 5), columnspan=2)
         url_frame.grid_columnconfigure(0, weight=1)
 
         self.url_entry = ctk.CTkEntry(
@@ -305,10 +637,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         # 2. Mode Selector: Video vs Audio
         self.mode_lbl = ctk.CTkLabel(tab, text=self.i18n.t("download_type"), font=ctk.CTkFont(size=13, weight="bold"))
-        self.mode_lbl.grid(row=1, column=0, sticky="w", padx=10, pady=12)
+        self.mode_lbl.grid(row=2, column=0, sticky="w", padx=10, pady=12)
 
         type_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        type_frame.grid(row=1, column=1, sticky="w", padx=10, pady=12, columnspan=2)
+        type_frame.grid(row=2, column=1, sticky="w", padx=10, pady=12, columnspan=2)
 
         saved_mode = self.config_manager.get("media_type", "video")
         self.mode_var = tk.StringVar(value="video" if saved_mode == "video" else "audio")
@@ -317,32 +649,38 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             values=["video", "audio"],
             variable=self.mode_var,
             command=self._on_mode_toggled,
-            width=240,
+            width=220,
             height=32,
         )
         self.mode_seg.pack(side="left")
 
-        # Format / Quality dropdown
+        # Format / Quality dropdown (fixed label width prevents horizontal jump)
         self.quality_frame = ctk.CTkFrame(type_frame, fg_color="transparent")
         self.quality_frame.pack(side="left", padx=(20, 0))
 
-        self.quality_label = ctk.CTkLabel(self.quality_frame, text=self.i18n.t("quality_label_video"), font=ctk.CTkFont(size=12))
+        self.quality_label = ctk.CTkLabel(
+            self.quality_frame,
+            text=self.i18n.t("quality_label_video"),
+            font=ctk.CTkFont(size=12),
+            width=96,
+            anchor="w",
+        )
         self.quality_label.pack(side="left", padx=(0, 6))
 
         self.quality_menu = ctk.CTkOptionMenu(
             self.quality_frame,
             values=["Best (Source)", "1080p", "720p", "480p"],
-            width=140,
+            width=145,
             command=self._on_quality_changed,
         )
         self.quality_menu.pack(side="left")
 
         # 3. Save Directory Selection Row
         self.dir_lbl = ctk.CTkLabel(tab, text=self.i18n.t("save_folder"), font=ctk.CTkFont(size=13, weight="bold"))
-        self.dir_lbl.grid(row=2, column=0, sticky="w", padx=10, pady=12)
+        self.dir_lbl.grid(row=3, column=0, sticky="w", padx=10, pady=12)
 
         dir_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        dir_frame.grid(row=2, column=1, sticky="ew", padx=10, pady=12, columnspan=2)
+        dir_frame.grid(row=3, column=1, sticky="ew", padx=10, pady=12, columnspan=2)
         dir_frame.grid_columnconfigure(0, weight=1)
 
         self.dir_entry = ctk.CTkEntry(dir_frame, height=34)
@@ -382,10 +720,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         # 4. Conversion Option
         self.opt_lbl = ctk.CTkLabel(tab, text=self.i18n.t("options_label"), font=ctk.CTkFont(size=13, weight="bold"))
-        self.opt_lbl.grid(row=3, column=0, sticky="nw", padx=10, pady=12)
+        self.opt_lbl.grid(row=4, column=0, sticky="nw", padx=10, pady=12)
 
         opt_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        opt_frame.grid(row=3, column=1, sticky="w", padx=10, pady=8, columnspan=2)
+        opt_frame.grid(row=4, column=1, sticky="w", padx=10, pady=8, columnspan=2)
 
         self.convert_editor_var = tk.BooleanVar(
             value=self.config_manager.get("convert_for_editor", False)
@@ -409,7 +747,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         # 5. Download Action Button
         btn_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        btn_frame.grid(row=4, column=0, columnspan=3, sticky="ew", padx=10, pady=(18, 10))
+        btn_frame.grid(row=5, column=0, columnspan=3, sticky="ew", padx=10, pady=(16, 10))
         btn_frame.grid_columnconfigure((0, 1), weight=1)
 
         self.action_btn = ctk.CTkButton(
@@ -423,7 +761,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         # 6. Quiet yt-dlp engine footer inside Fetch tab (keeps top header clean)
         engine_row = ctk.CTkFrame(tab, fg_color="transparent")
-        engine_row.grid(row=5, column=0, columnspan=3, sticky="ew", padx=10, pady=(8, 4))
+        engine_row.grid(row=6, column=0, columnspan=3, sticky="ew", padx=10, pady=(8, 4))
         engine_row.grid_columnconfigure(0, weight=1)
 
         self.engine_lbl = ctk.CTkLabel(
@@ -453,15 +791,26 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _build_convert_tab(self):
         """Constructs standalone local file converter controls (Video→MP4 & OGG→WAV) with Drag & Drop."""
         tab = self.tab_convert
+        tab.grid_columnconfigure(0, minsize=122)
         tab.grid_columnconfigure(1, weight=1)
 
-        # Row 0: Conversion Mode Selector
+        # Row 0: Simple tab description
+        self.convert_desc_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("tab_desc_convert"),
+            font=ctk.CTkFont(size=12),
+            text_color=("#775D4F", "#B9AB95"),
+            anchor="w",
+        )
+        self.convert_desc_lbl.grid(row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(2, 10))
+
+        # Row 1: Conversion Mode Selector
         self.convert_mode_lbl = ctk.CTkLabel(
             tab,
             text=self.i18n.t("convert_mode_label"),
             font=ctk.CTkFont(size=13, weight="bold"),
         )
-        self.convert_mode_lbl.grid(row=0, column=0, sticky="w", padx=10, pady=(12, 6))
+        self.convert_mode_lbl.grid(row=1, column=0, sticky="w", padx=10, pady=(4, 6))
 
         self.convert_mode_var = tk.StringVar(value="video_mp4")
         self.convert_mode_seg = ctk.CTkSegmentedButton(
@@ -472,19 +821,19 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             width=360,
             height=32,
         )
-        self.convert_mode_seg.grid(row=0, column=1, columnspan=2, sticky="w", padx=10, pady=(12, 6))
+        self.convert_mode_seg.grid(row=1, column=1, columnspan=2, sticky="w", padx=10, pady=(4, 6))
 
-        # Row 1: Mode description
+        # Row 2: Mode description
         self.convert_info_lbl = ctk.CTkLabel(
             tab,
             text=self.i18n.t("convert_info"),
-            font=ctk.CTkFont(size=12),
-            text_color=("#6D5D4B", "#A3A3A3"),
+            font=ctk.CTkFont(size=11),
+            text_color=("#775D4F", "#B9AB95"),
             justify="left",
         )
-        self.convert_info_lbl.grid(row=1, column=0, columnspan=3, sticky="w", padx=10, pady=(4, 10))
+        self.convert_info_lbl.grid(row=2, column=0, columnspan=3, sticky="w", padx=10, pady=(4, 10))
 
-        # Row 2: Drag and Drop Box Frame
+        # Row 3: Drag and Drop Box Frame
         self.drop_frame = ctk.CTkFrame(
             tab,
             height=80,
@@ -493,7 +842,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             fg_color=("#F8F1E3", "#181612"),
             border_color=("#DFCAB2", "#454034"),
         )
-        self.drop_frame.grid(row=2, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 10))
+        self.drop_frame.grid(row=3, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 10))
         self.drop_frame.grid_columnconfigure(0, weight=1)
         self.drop_frame.grid_propagate(False)
 
@@ -508,12 +857,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.drop_frame.bind("<Button-1>", lambda e: self._browse_convert_file())
         self.drop_icon_lbl.bind("<Button-1>", lambda e: self._browse_convert_file())
 
-        # Row 3: File Input Row
+        # Row 4: File Input Row
         self.file_lbl = ctk.CTkLabel(tab, text=self.i18n.t("source_video"), font=ctk.CTkFont(size=13, weight="bold"))
-        self.file_lbl.grid(row=3, column=0, sticky="w", padx=10, pady=8)
+        self.file_lbl.grid(row=4, column=0, sticky="w", padx=10, pady=8)
 
         file_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        file_frame.grid(row=3, column=1, sticky="ew", padx=10, pady=8, columnspan=2)
+        file_frame.grid(row=4, column=1, sticky="ew", padx=10, pady=8, columnspan=2)
         file_frame.grid_columnconfigure(0, weight=1)
 
         self.convert_file_entry = ctk.CTkEntry(
@@ -538,9 +887,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.browse_file_btn.grid(row=0, column=1)
 
-        # Row 4: Output target
+        # Row 5: Output target
         self.out_lbl = ctk.CTkLabel(tab, text=self.i18n.t("output_target"), font=ctk.CTkFont(size=13, weight="bold"))
-        self.out_lbl.grid(row=4, column=0, sticky="w", padx=10, pady=8)
+        self.out_lbl.grid(row=5, column=0, sticky="w", padx=10, pady=8)
 
         self.convert_target_lbl = ctk.CTkLabel(
             tab,
@@ -548,27 +897,37 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             font=ctk.CTkFont(size=12),
             text_color=("#775D4F", "#B9AB95"),
         )
-        self.convert_target_lbl.grid(row=4, column=1, sticky="w", padx=10, pady=8)
+        self.convert_target_lbl.grid(row=5, column=1, sticky="w", padx=10, pady=8)
 
-        # Row 5: Convert button
+        # Row 6: Convert button
         self.convert_btn = ctk.CTkButton(
             tab,
             text=self.i18n.t("btn_convert"),
-            height=46,
+            height=44,
             font=ctk.CTkFont(size=15, weight="bold"),
             command=self._start_standalone_convert,
         )
-        self.convert_btn.grid(row=5, column=0, columnspan=3, sticky="ew", padx=10, pady=(16, 10))
+        self.convert_btn.grid(row=6, column=0, columnspan=3, sticky="ew", padx=10, pady=(14, 10))
 
     def _build_bpm_tab(self):
         """Constructs MixMeister-inspired BPM, 1st-Beat, Offset & Multi-BPM Analyzer tab."""
         tab = self.tab_bpm
         tab.grid_columnconfigure(0, weight=1)
-        tab.grid_rowconfigure(1, weight=1)
+        tab.grid_rowconfigure(2, weight=1)
 
-        # Row 0: Toolbar (Add Files, Add Folder, Clear, Stop + Drag hint)
+        # Row 0: Simple tab description
+        self.bpm_desc_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("tab_desc_bpm"),
+            font=ctk.CTkFont(size=12),
+            text_color=("#775D4F", "#B9AB95"),
+            anchor="w",
+        )
+        self.bpm_desc_lbl.grid(row=0, column=0, sticky="ew", padx=10, pady=(2, 6))
+
+        # Row 1: Toolbar (Add Files, Add Folder, Clear, Stop + Drag hint)
         toolbar = ctk.CTkFrame(tab, fg_color="transparent")
-        toolbar.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
+        toolbar.grid(row=1, column=0, sticky="ew", padx=8, pady=(2, 4))
         toolbar.grid_columnconfigure(3, weight=1)
 
         self.bpm_add_files_btn = ctk.CTkButton(
@@ -635,15 +994,15 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_stop_btn.grid(row=0, column=4)
         self.bpm_stop_btn.grid_remove()
 
-        # Row 1: Results Table (Treeview)
+        # Row 2: Results Table (borderless Treeview + native CustomTkinter scrollbar)
         table_frame = ctk.CTkFrame(
             tab,
             corner_radius=12,
             border_width=1,
             border_color=("#DFCAB2", "#454034"),
-            fg_color=("#F8F1E3", "#181612"),
+            fg_color=("#FDFCF8", "#181612"),
         )
-        table_frame.grid(row=1, column=0, sticky="nsew", padx=8, pady=4)
+        table_frame.grid(row=2, column=0, sticky="nsew", padx=8, pady=4)
         table_frame.grid_columnconfigure(0, weight=1)
         table_frame.grid_rowconfigure(0, weight=1)
 
@@ -653,7 +1012,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             columns=columns,
             show="headings",
             selectmode="browse",
-            height=7,
+            style="MultiStep.Treeview",
+            height=6,
         )
         self.bpm_tree.heading("title", text=self.i18n.t("bpm_col_title"), anchor="w")
         self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"), anchor="w")
@@ -665,16 +1025,24 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_tree.column("bpm", width=155, minwidth=100, anchor="e")
         self.bpm_tree.column("offset", width=95, minwidth=75, anchor="e")
 
-        self.bpm_tree.grid(row=0, column=0, sticky="nsew", padx=(4, 0), pady=4)
+        self.bpm_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
         self.bpm_tree.bind("<<TreeviewSelect>>", self._on_bpm_row_selected)
 
-        tree_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.bpm_tree.yview)
-        self.bpm_tree.configure(yscrollcommand=tree_scroll.set)
-        tree_scroll.grid(row=0, column=1, sticky="ns", pady=4, padx=(0, 4))
+        self.bpm_tree_scroll = ctk.CTkScrollbar(
+            table_frame,
+            orientation="vertical",
+            width=12,
+            fg_color="transparent",
+            button_color=("#D6C2AA", "#4A4438"),
+            button_hover_color=("#BFA88D", "#5E5748"),
+            command=self.bpm_tree.yview,
+        )
+        self.bpm_tree.configure(yscrollcommand=self.bpm_tree_scroll.set)
+        self.bpm_tree_scroll.grid(row=0, column=1, sticky="ns", pady=6, padx=(2, 4))
 
         self._apply_treeview_theme()
 
-        # Row 2: Selected Track Details & One-Click Copy Panel
+        # Row 3: Selected Track Details & One-Click Copy Panel
         detail_frame = ctk.CTkFrame(
             tab,
             corner_radius=12,
@@ -682,7 +1050,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             border_color=("#DFCAB2", "#454034"),
             fg_color=("#F8F1E3", "#181612"),
         )
-        detail_frame.grid(row=2, column=0, sticky="ew", padx=8, pady=(4, 8))
+        detail_frame.grid(row=3, column=0, sticky="ew", padx=8, pady=(4, 4))
         detail_frame.grid_columnconfigure(0, weight=1)
 
         # Top row of details: values + 0.5x/1x/2x scale
@@ -799,29 +1167,37 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             sel_bg = "#F6922E"
             sel_fg = "#311C0F"
 
+        # Strip clam's bright white outer border around Treeview
+        style.layout(
+            "MultiStep.Treeview",
+            [("MultiStep.Treeview.treearea", {"sticky": "nswe"})],
+        )
         style.configure(
-            "Treeview",
+            "MultiStep.Treeview",
             background=bg,
             foreground=fg,
             fieldbackground=bg,
             borderwidth=0,
+            highlightthickness=0,
+            relief="flat",
             rowheight=24,
             font=("Segoe UI", 10),
         )
         style.configure(
-            "Treeview.Heading",
+            "MultiStep.Treeview.Heading",
             background=head_bg,
             foreground=head_fg,
+            borderwidth=0,
             relief="flat",
             font=("Segoe UI", 10, "bold"),
         )
         style.map(
-            "Treeview",
+            "MultiStep.Treeview",
             background=[("selected", sel_bg)],
             foreground=[("selected", sel_fg)],
         )
         style.map(
-            "Treeview.Heading",
+            "MultiStep.Treeview.Heading",
             background=[("active", head_bg)],
         )
 
@@ -1100,24 +1476,46 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.config_manager.set("language", code)
         self._refresh_localized_texts()
 
+    def _attach_tooltips(self):
+        """Attaches theme-aware, localized hover tooltips to key controls."""
+        self._tooltips = [
+            Tooltip(self.lang_option, lambda: self.i18n.t("tt_lang")),
+            Tooltip(self.theme_option, lambda: self.i18n.t("tt_theme")),
+            Tooltip(self.tab_order_btn, lambda: self.i18n.t("tt_tab_order")),
+            Tooltip(self.convert_mode_seg, lambda: self.i18n.t("tt_convert_preset")),
+            Tooltip(self.drop_frame, lambda: self.i18n.t("tt_convert_drop")),
+            Tooltip(self.drop_icon_lbl, lambda: self.i18n.t("tt_convert_drop")),
+            Tooltip(self.convert_btn, lambda: self.i18n.t("tt_convert_btn")),
+            Tooltip(self.bpm_add_files_btn, lambda: self.i18n.t("tt_bpm_add_files")),
+            Tooltip(self.bpm_add_folder_btn, lambda: self.i18n.t("tt_bpm_add_folder")),
+            Tooltip(self.bpm_mult_seg, lambda: self.i18n.t("tt_bpm_mult")),
+            Tooltip(self.bpm_copy_offset_btn, lambda: self.i18n.t("tt_bpm_copy_offset")),
+            Tooltip(self.bpm_copy_sm_btn, lambda: self.i18n.t("tt_bpm_copy_sm")),
+            Tooltip(self.bpm_timeline_box, lambda: self.i18n.t("tt_bpm_timeline")),
+            Tooltip(self.url_entry, lambda: self.i18n.t("tt_fetch_url")),
+            Tooltip(self.mode_seg, lambda: self.i18n.t("tt_fetch_mode")),
+            Tooltip(self.convert_editor_check, lambda: self.i18n.t("tt_fetch_editor")),
+            Tooltip(self.update_engine_btn, lambda: self.i18n.t("tt_fetch_update")),
+        ]
+
     def _refresh_localized_texts(self):
         """Updates all UI widget texts to the active locale."""
         self.title(self.i18n.t("app_title"))
         self.title_lbl.configure(text=self.i18n.t("app_title"))
         self.engine_lbl.configure(text=self.i18n.t("engine_status", ver=self.current_ytdlp_ver))
         self.update_engine_btn.configure(text=self.i18n.t("btn_update_ytdlp"))
+        self.tab_order_btn.configure(text=self.i18n.t("btn_tab_order"))
 
         if hasattr(self, "ffmpeg_banner_lbl"):
             self.ffmpeg_banner_lbl.configure(text=self.i18n.t("ffmpeg_missing_banner"))
             self.download_ffmpeg_btn.configure(text=self.i18n.t("btn_download_ffmpeg"))
 
-        # Tabs title text (order: Convert, BPM Analyzer, Fetch)
-        try:
-            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[0]].configure(text=self.i18n.t("tab_convert"))
-            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[1]].configure(text=self.i18n.t("tab_bpm"))
-            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[2]].configure(text=self.i18n.t("tab_download"))
-        except Exception:
-            pass
+        # Custom tab buttons & descriptions
+        for key, btn in self._tab_buttons.items():
+            btn.configure(text=self.i18n.t(self._tab_key_to_i18n[key]))
+        self.convert_desc_lbl.configure(text=self.i18n.t("tab_desc_convert"))
+        self.bpm_desc_lbl.configure(text=self.i18n.t("tab_desc_bpm"))
+        self.download_desc_lbl.configure(text=self.i18n.t("tab_desc_download"))
 
         # Download tab
         self.url_lbl.configure(text=self.i18n.t("url_label"))

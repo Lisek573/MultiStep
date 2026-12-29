@@ -1,5 +1,5 @@
 """
-Configuration manager for YT-DLP GUI Wrapper.
+Configuration manager for MultiStep.
 Persists user preferences across sessions.
 """
 
@@ -20,6 +20,7 @@ class ConfigManager:
         "convert_for_editor": False,    # post-download ffmpeg conversion
         "theme": "Dark",                # "Dark", "Light", "System"
         "language": "pl",               # "en", "pl", "ja"
+        "tab_order": ["convert", "bpm", "download"],
         "keep_original_after_convert": True,
         "custom_ffmpeg_path": ""
     }
@@ -71,6 +72,16 @@ class ConfigManager:
                 except Exception:
                     pass
 
+        # Ensure tab_order is a valid permutation of the 3 tabs
+        default_tabs = ["convert", "bpm", "download"]
+        saved_tabs = self._settings.get("tab_order")
+        if (
+            not isinstance(saved_tabs, list)
+            or len(saved_tabs) != len(default_tabs)
+            or set(saved_tabs) != set(default_tabs)
+        ):
+            self._settings["tab_order"] = list(default_tabs)
+
         return self._settings
 
     def save(self) -> bool:
@@ -85,6 +96,16 @@ class ConfigManager:
 
     def get(self, key: str, default: Any = None) -> Any:
         """Retrieves a configuration value."""
+        # Ensure tab_order is a valid permutation of the 3 tabs
+        default_tabs = ["convert", "bpm", "download"]
+        saved_tabs = self._settings.get("tab_order")
+        if (
+            not isinstance(saved_tabs, list)
+            or len(saved_tabs) != len(default_tabs)
+            or set(saved_tabs) != set(default_tabs)
+        ):
+            self._settings["tab_order"] = list(default_tabs)
+
         return self._settings.get(key, default if default is not None else self.DEFAULT_SETTINGS.get(key))
 
     def set(self, key: str, value: Any, auto_save: bool = True) -> None:
@@ -95,4 +116,14 @@ class ConfigManager:
 
     def get_all(self) -> Dict[str, Any]:
         """Returns a copy of all current settings."""
+        # Ensure tab_order is a valid permutation of the 3 tabs
+        default_tabs = ["convert", "bpm", "download"]
+        saved_tabs = self._settings.get("tab_order")
+        if (
+            not isinstance(saved_tabs, list)
+            or len(saved_tabs) != len(default_tabs)
+            or set(saved_tabs) != set(default_tabs)
+        ):
+            self._settings["tab_order"] = list(default_tabs)
+
         return self._settings.copy()
