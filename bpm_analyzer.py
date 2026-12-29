@@ -24,26 +24,6 @@ FFT_SIZE = 1024
 HOP_SIZE = 256
 FPS = SAMPLE_RATE / HOP_SIZE  # 86.1328125 frames/sec
 
-# Viable StepMania snaps: each measure has 4 beats, so snap 1/N = (4 / N) beats.
-STEPMANIA_SNAPS = {
-    "1/4": 1.0,
-    "1/8": 0.5,
-    "1/12": 1.0 / 3.0,
-    "1/16": 0.25,
-    "1/24": 1.0 / 6.0,
-    "1/32": 0.125,
-    "1/48": 1.0 / 12.0,
-    "1/64": 0.0625,
-    "1/192": 1.0 / 48.0,
-}
-STEPMANIA_SNAP_NAMES = list(STEPMANIA_SNAPS.keys())
-
-
-def quantize_beat(beat: float, snap: str = "1/4") -> float:
-    """Quantizes a beat position to the given StepMania snap (e.g. '1/4', '1/16', '1/192')."""
-    step = STEPMANIA_SNAPS.get(snap, 1.0)
-    return round(max(0.0, beat) / step) * step
-
 
 def beat_to_measure_beat(beat: float) -> Tuple[int, float]:
     """Converts a 0-based beat index to (measure, beat_in_measure), 4 beats per measure."""
@@ -94,11 +74,10 @@ class TrackBpmResult:
     def compute_segment_beats(
         self,
         multiplier: float = 1.0,
-        snap: str = "1/4",
     ) -> List[Tuple[BpmSegment, float, int, float]]:
         """
         Computes (segment, total_beat, measure, beat_in_measure) for each BPM segment,
-        with beat 0.000000 anchored to first_beat_sec and quantized to the given StepMania snap.
+        with beat 0.000000 anchored to first_beat_sec and rounded to nearest 1/16 snap (0.25 beat).
         """
         if not self.segments:
             return []
@@ -112,19 +91,19 @@ class TrackBpmResult:
                 prev_start = max(prev.start_sec, self.first_beat_sec) if idx == 1 else prev.start_sec
                 dur = max(0.0, seg.start_sec - prev_start)
                 raw_beat = current_beat + (dur * (prev.bpm * multiplier)) / 60.0
-                beat_pos = quantize_beat(raw_beat, snap=snap)
+                beat_pos = round(max(0.0, raw_beat) * 4.0) / 4.0
                 current_beat = beat_pos
             measure, beat_in_m = beat_to_measure_beat(beat_pos)
             result.append((seg, beat_pos, measure, beat_in_m))
         return result
 
-    def format_sm_bpms(self, multiplier: float = 1.0, snap: str = "1/4") -> str:
+    def format_sm_bpms(self, multiplier: float = 1.0) -> str:
         """
         Formats segments as StepMania #BPMS block with 6 decimal places and one entry per line:
         #BPMS:0.000000=135.000000,
         68.000000=93.000000;
         """
-        seg_beats = self.compute_segment_beats(multiplier=multiplier, snap=snap)
+        seg_beats = self.compute_segment_beats(multiplier=multiplier)
         if not seg_beats:
             return f"#BPMS:0.000000={self.primary_bpm * multiplier:.6f};"
         entries = [f"{beat_pos:.6f}={seg.bpm * multiplier:.6f}" for seg, beat_pos, _, _ in seg_beats]
@@ -134,7 +113,6 @@ class TrackBpmResult:
         self,
         multiplier: float = 1.0,
         scale_label: str = "",
-        snap: str = "1/4",
     ) -> str:
         """Human-readable copyable summary including Measures, Beats, and StepMania #BPMS."""
         lines = [
@@ -148,10 +126,10 @@ class TrackBpmResult:
             f"1st Beat: {self.first_beat_sec:.3f} s ({self.first_beat_sec * 1000.0:.1f} ms)",
             f"Suggested Offset (#OFFSET): {self.suggested_offset_sec:.3f}",
         ])
-        seg_beats = self.compute_segment_beats(multiplier=multiplier, snap=snap)
+        seg_beats = self.compute_segment_beats(multiplier=multiplier)
         if self.is_multi_bpm:
             lines.append(
-                f"BPM Range: {self.min_bpm * multiplier:.2f} – {self.max_bpm * multiplier:.2f} ({len(self.segments)} segments, snap {snap})"
+                f"BPM Range: {self.min_bpm * multiplier:.2f} – {self.max_bpm * multiplier:.2f} ({len(self.segments)} segments)"
             )
             lines.append("BPM Timeline:")
             for seg, beat_pos, measure, beat_in_m in seg_beats:
@@ -159,7 +137,7 @@ class TrackBpmResult:
                     f"  {_format_mmss(seg.start_sec)} – {_format_mmss(seg.end_sec)} | "
                     f"M{measure} B{beat_in_m:.3f} (Beat {beat_pos:.3f}) : {seg.bpm * multiplier:.2f} BPM"
                 )
-        lines.append(self.format_sm_bpms(multiplier=multiplier, snap=snap))
+        lines.append(self.format_sm_bpms(multiplier=multiplier))
         return "\n".join(lines)
 
 
