@@ -23,7 +23,7 @@
 
 ### Media Fetch (`yt-dlp` Wrapper)
 - Desktop frontend for `yt-dlp` supporting any URL `yt-dlp` handles.
-- Choose video (`mp4`, Best / 1080p / 720p / 480p) or audio-only extraction (`mp3`, `m4a`, `wav`, `flac`), with optional post-fetch transcoding for video editors.
+- Choose video (`mp4`, Best / 1080p / 720p / 480p) or audio-only extraction (`mp3`, `wav`), with optional post-fetch transcoding for video editors.
 - Remembers your output folder and includes one-click `yt-dlp` updates and portable FFmpeg installation.
 
 ---

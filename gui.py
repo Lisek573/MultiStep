@@ -978,10 +978,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             style="MultiStep.Treeview",
             height=6,
         )
-        self.bpm_tree.heading("title", text=self.i18n.t("bpm_col_title"), anchor="w")
-        self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"), anchor="w")
-        self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="e")
-        self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"), anchor="e")
+        self.bpm_tree.heading("title", text=self.i18n.t("bpm_col_title"), anchor="center")
+        self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"), anchor="center")
+        self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="center")
+        self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"), anchor="center")
 
         self.bpm_tree.column("title", width=135, minwidth=85, anchor="w", stretch=True)
         self.bpm_tree.column("artist", width=88, minwidth=45, anchor="w", stretch=True)
@@ -1013,19 +1013,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         detail_frame.grid(row=0, column=1, sticky="nsew", padx=(4, 0), pady=0)
         detail_frame.grid_columnconfigure(0, weight=1)
-        detail_frame.grid_rowconfigure(1, weight=1)
+        detail_frame.grid_rowconfigure(0, weight=1)
 
-        # Row 0: BPM Timeline label
-        self.bpm_timeline_lbl = ctk.CTkLabel(
-            detail_frame,
-            text=self.i18n.t("bpm_lbl_timeline"),
-            font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=("#6D5D4B", "#A3A3A3"),
-            anchor="w",
-        )
-        self.bpm_timeline_lbl.grid(row=0, column=0, sticky="w", padx=10, pady=(8, 4))
-
-        # Row 1: Full-height BPM Timeline Table (generous font & row height for easy clicking)
+        # Row 0: Full-height BPM Timeline Table (generous font & row height for easy clicking)
         timeline_table_frame = ctk.CTkFrame(
             detail_frame,
             corner_radius=10,
@@ -1033,7 +1023,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             border_color=("#DFCAB2", "#454034"),
             fg_color=("#FDFCF8", "#181612"),
         )
-        timeline_table_frame.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 6))
+        timeline_table_frame.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 6))
         timeline_table_frame.grid_columnconfigure(0, weight=1)
         timeline_table_frame.grid_rowconfigure(0, weight=1)
 
@@ -1047,11 +1037,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             height=6,
             cursor="hand2",
         )
-        self.bpm_timeline_tree.heading("num", text="#", anchor="e")
-        self.bpm_timeline_tree.heading("time", text=self.i18n.t("bpm_tl_col_time"), anchor="w")
-        self.bpm_timeline_tree.heading("measure", text=self.i18n.t("bpm_tl_col_measure"), anchor="w")
-        self.bpm_timeline_tree.heading("beat", text=self.i18n.t("bpm_tl_col_beat"), anchor="e")
-        self.bpm_timeline_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="e")
+        self.bpm_timeline_tree.heading("num", text="#", anchor="center")
+        self.bpm_timeline_tree.heading("time", text=self.i18n.t("bpm_tl_col_time"), anchor="center")
+        self.bpm_timeline_tree.heading("measure", text=self.i18n.t("bpm_tl_col_measure"), anchor="center")
+        self.bpm_timeline_tree.heading("beat", text=self.i18n.t("bpm_tl_col_beat"), anchor="center")
+        self.bpm_timeline_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="center")
 
         self.bpm_timeline_tree.column("num", width=32, minwidth=28, anchor="e", stretch=False)
         self.bpm_timeline_tree.column("time", width=155, minwidth=115, anchor="w", stretch=True)
@@ -1076,7 +1066,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self._apply_treeview_theme()
 
-        # Row 2: BPM + Offset summary text (first below the BPM Timeline table)
+        # Row 1: BPM + Offset summary text (first below the BPM Timeline table)
         self.bpm_detail_summary_lbl = ctk.CTkLabel(
             detail_frame,
             text=self.i18n.t("bpm_detail_empty"),
@@ -1085,7 +1075,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             justify="left",
             wraplength=440,
         )
-        self.bpm_detail_summary_lbl.grid(row=2, column=0, sticky="ew", padx=10, pady=(2, 4))
+        self.bpm_detail_summary_lbl.grid(row=1, column=0, sticky="ew", padx=10, pady=(2, 4))
 
         def _update_detail_wrap(event):
             scale = detail_frame._get_widget_scaling() if hasattr(detail_frame, "_get_widget_scaling") else 1.0
@@ -1094,9 +1084,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         detail_frame.bind("<Configure>", _update_detail_wrap)
 
-        # Row 3: Copy buttons on the left + 0.5x/1x/2x scale selector on the right
+        # Row 2: Copy buttons on the left + 0.5x/1x/2x scale selector on the right
         copy_row = ctk.CTkFrame(detail_frame, fg_color="transparent")
-        copy_row.grid(row=3, column=0, sticky="ew", padx=10, pady=(2, 8))
+        copy_row.grid(row=2, column=0, sticky="ew", padx=10, pady=(2, 8))
 
         btn_kwargs = dict(
             height=30,
@@ -1575,7 +1565,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 self.bpm_timeline_tree.heading("measure", text=self.i18n.t("bpm_tl_col_measure"))
                 self.bpm_timeline_tree.heading("beat", text=self.i18n.t("bpm_tl_col_beat"))
                 self.bpm_timeline_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"))
-            self.bpm_timeline_lbl.configure(text=self.i18n.t("bpm_lbl_timeline"))
             self.bpm_copy_offset_btn.configure(text=self.i18n.t("bpm_btn_copy_offset"))
             self.bpm_copy_sm_btn.configure(text=self.i18n.t("bpm_btn_copy_sm"))
             self._render_selected_bpm_details()
@@ -1655,13 +1644,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         is_video = choice == "video"
         self.config_manager.set("media_type", "video" if is_video else "audio")
         self._sync_quality_menu()
-        if not is_video:
-            self.convert_editor_check.configure(state="disabled")
-        else:
-            self.convert_editor_check.configure(state="normal")
 
     def _sync_quality_menu(self):
-        """Updates quality menu items depending on Video or Audio mode."""
+        """Updates quality menu items and video-only option state depending on Video or Audio mode."""
         is_video = self.mode_var.get() == "video"
         if is_video:
             self.quality_label.configure(text=self.i18n.t("quality_label_video"))
@@ -1672,10 +1657,16 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.quality_menu.set(label_map.get(saved_q, best_text))
         else:
             self.quality_label.configure(text=self.i18n.t("quality_label_audio"))
-            self.quality_menu.configure(values=["MP3 (192k)", "M4A (AAC)", "WAV", "FLAC"])
+            self.quality_menu.configure(values=["MP3 (192k)", "WAV"])
             saved_a = self.config_manager.get("audio_format", "mp3")
-            label_map = {"mp3": "MP3 (192k)", "m4a": "M4A (AAC)", "wav": "WAV", "flac": "FLAC"}
-            self.quality_menu.set(label_map.get(saved_a, "MP3 (192k)"))
+            label_map = {"mp3": "MP3 (192k)", "wav": "WAV"}
+            if saved_a not in label_map:
+                saved_a = "mp3"
+                self.config_manager.set("audio_format", saved_a)
+            self.quality_menu.set(label_map[saved_a])
+
+        if hasattr(self, "convert_editor_check"):
+            self.convert_editor_check.configure(state="normal" if (is_video and not self._is_working) else "disabled")
 
     def _on_quality_changed(self, choice: str):
         """Stores quality / format preferences."""
@@ -1998,6 +1989,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         media_type = "video" if is_video else "audio"
         video_quality = self.config_manager.get("video_quality", "best")
         audio_format = self.config_manager.get("audio_format", "mp3")
+        if audio_format not in ("mp3", "wav"):
+            audio_format = "mp3"
         convert_for_editor = self.convert_editor_var.get() if is_video else False
 
         self._set_working_state(True, self.i18n.t("btn_cancel_download"))
