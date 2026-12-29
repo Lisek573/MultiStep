@@ -15,6 +15,7 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "language": "Language:",
         "tab_download": "Download from URL",
         "tab_convert": "Convert Local File",
+        "tab_bpm": "BPM Analyzer",
         
         # Dependencies & Updates
         "btn_update_ytdlp": "🔄 Update Engine",
@@ -99,7 +100,34 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "dialog_folder_not_found_title": "Folder Not Found",
         "dialog_folder_not_found_msg": "Directory does not exist: {path}",
         "dialog_file_not_found_title": "File Missing",
-        "dialog_file_not_found_msg": "The output file could not be found."
+        "dialog_file_not_found_msg": "The output file could not be found.",
+
+        # BPM Analyzer Tab
+        "bpm_btn_add_files": "📄 Add Files...",
+        "bpm_btn_add_folder": "📁 Add Folder...",
+        "bpm_btn_clear": "Clear",
+        "bpm_btn_stop": "🛑 Stop Scan",
+        "bpm_drop_hint": "Drag & drop MP3, MP4, OGG, WAV, FLAC files or folders here",
+        "bpm_col_title": "Title",
+        "bpm_col_artist": "Artist",
+        "bpm_col_bpm": "BPM",
+        "bpm_col_first_beat": "1st Beat",
+        "bpm_col_offset": "Offset",
+        "bpm_detail_empty": "Select a scanned track to view details and copy BPM / Offset values.",
+        "bpm_lbl_bpm": "BPM:",
+        "bpm_lbl_first_beat": "1st Beat:",
+        "bpm_lbl_offset": "Offset (#OFFSET):",
+        "bpm_lbl_timeline": "BPM Changes / Timeline:",
+        "bpm_btn_copy_bpm": "📋 Copy BPM",
+        "bpm_btn_copy_beat": "📋 Copy 1st Beat",
+        "bpm_btn_copy_offset": "📋 Copy Offset",
+        "bpm_btn_copy_sm": "📋 Copy #BPMS",
+        "bpm_btn_copy_all": "📋 Copy All",
+        "bpm_copied": "📋 Copied to clipboard: {val}",
+        "bpm_scanning": "Analyzing BPM ({cur}/{total}): {name}",
+        "bpm_scan_done": "BPM scan complete ({count} file(s)).",
+        "bpm_no_supported_files": "No supported audio/video files (mp3, mp4, ogg, wav, flac) found.",
+        "bpm_single_tempo": "Constant tempo (1 segment)"
     },
     "pl": {
         "app_title": "MultiStep",
@@ -111,6 +139,7 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "language": "Język:",
         "tab_download": "Pobierz z linku URL",
         "tab_convert": "Konwertuj plik",
+        "tab_bpm": "Analizator BPM",
 
         # Dependencies & Updates
         "btn_update_ytdlp": "🔄 Zaktualizuj silnik",
@@ -195,7 +224,34 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "dialog_folder_not_found_title": "Nie znaleziono folderu",
         "dialog_folder_not_found_msg": "Folder nie istnieje: {path}",
         "dialog_file_not_found_title": "Brak pliku",
-        "dialog_file_not_found_msg": "Nie można odnaleźć pliku wynikowego."
+        "dialog_file_not_found_msg": "Nie można odnaleźć pliku wynikowego.",
+
+        # BPM Analyzer Tab
+        "bpm_btn_add_files": "📄 Dodaj pliki...",
+        "bpm_btn_add_folder": "📁 Dodaj folder...",
+        "bpm_btn_clear": "Wyczyść",
+        "bpm_btn_stop": "🛑 Zatrzymaj",
+        "bpm_drop_hint": "Przeciągnij i upuść pliki MP3, MP4, OGG, WAV, FLAC lub foldery tutaj",
+        "bpm_col_title": "Tytuł",
+        "bpm_col_artist": "Wykonawca",
+        "bpm_col_bpm": "BPM",
+        "bpm_col_first_beat": "1. bit",
+        "bpm_col_offset": "Offset",
+        "bpm_detail_empty": "Wybierz przeskanowany utwór, aby zobaczyć szczegóły i skopiować BPM / Offset.",
+        "bpm_lbl_bpm": "BPM:",
+        "bpm_lbl_first_beat": "1. bit:",
+        "bpm_lbl_offset": "Offset (#OFFSET):",
+        "bpm_lbl_timeline": "Zmiany BPM / Oś czasu:",
+        "bpm_btn_copy_bpm": "📋 Kopiuj BPM",
+        "bpm_btn_copy_beat": "📋 Kopiuj 1. bit",
+        "bpm_btn_copy_offset": "📋 Kopiuj Offset",
+        "bpm_btn_copy_sm": "📋 Kopiuj #BPMS",
+        "bpm_btn_copy_all": "📋 Kopiuj wszystko",
+        "bpm_copied": "📋 Skopiowano do schowka: {val}",
+        "bpm_scanning": "Analizowanie BPM ({cur}/{total}): {name}",
+        "bpm_scan_done": "Zakończono skanowanie BPM ({count} plik(ów)).",
+        "bpm_no_supported_files": "Nie znaleziono obsługiwanych plików (mp3, mp4, ogg, wav, flac).",
+        "bpm_single_tempo": "Stałe tempo (1 sekcja)"
     },
     "ja": {
         "app_title": "MultiStep",
@@ -207,6 +263,7 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "language": "言語:",
         "tab_download": "URLからダウンロード",
         "tab_convert": "ローカルファイルを変換",
+        "tab_bpm": "BPMアナライザー",
 
         # Dependencies & Updates
         "btn_update_ytdlp": "🔄 エンジンを更新",
@@ -291,7 +348,34 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "dialog_folder_not_found_title": "フォルダが見つかりません",
         "dialog_folder_not_found_msg": "フォルダが存在しません: {path}",
         "dialog_file_not_found_title": "ファイルが見つかりません",
-        "dialog_file_not_found_msg": "出力ファイルが見つかりませんでした。"
+        "dialog_file_not_found_msg": "出力ファイルが見つかりませんでした。",
+
+        # BPM Analyzer Tab
+        "bpm_btn_add_files": "📄 ファイル追加...",
+        "bpm_btn_add_folder": "📁 フォルダ追加...",
+        "bpm_btn_clear": "クリア",
+        "bpm_btn_stop": "🛑 スキャン中止",
+        "bpm_drop_hint": "MP3, MP4, OGG, WAV, FLACファイルやフォルダをここにドラッグ＆ドロップ",
+        "bpm_col_title": "タイトル",
+        "bpm_col_artist": "アーティスト",
+        "bpm_col_bpm": "BPM",
+        "bpm_col_first_beat": "1拍目",
+        "bpm_col_offset": "オフセット",
+        "bpm_detail_empty": "スキャン済みの曲を選択すると詳細表示とBPM/オフセットのコピーができます。",
+        "bpm_lbl_bpm": "BPM:",
+        "bpm_lbl_first_beat": "1拍目:",
+        "bpm_lbl_offset": "オフセット (#OFFSET):",
+        "bpm_lbl_timeline": "BPM変化 / タイムライン:",
+        "bpm_btn_copy_bpm": "📋 BPMをコピー",
+        "bpm_btn_copy_beat": "📋 1拍目をコピー",
+        "bpm_btn_copy_offset": "📋 オフセットをコピー",
+        "bpm_btn_copy_sm": "📋 #BPMSをコピー",
+        "bpm_btn_copy_all": "📋 すべてコピー",
+        "bpm_copied": "📋 クリップボードにコピーしました: {val}",
+        "bpm_scanning": "BPM解析中 ({cur}/{total}): {name}",
+        "bpm_scan_done": "BPMスキャン完了 ({count}件)。",
+        "bpm_no_supported_files": "対応ファイル (mp3, mp4, ogg, wav, flac) が見つかりませんでした。",
+        "bpm_single_tempo": "一定テンポ (1区間)"
     }
 }
 

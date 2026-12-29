@@ -27,6 +27,10 @@ MultiStep uses the following open-source projects and external tools. All bundle
 - **License:** BSD-3-Clause License
 - **Project:** https://github.com/albertosottile/darkdetect
 
+### NumPy
+- **License:** BSD-3-Clause License
+- **Project:** https://github.com/numpy/numpy
+
 ### PyInstaller (Build Tool)
 - **License:** GPL-2.0-or-later with Bootloader Exception
 - **Project:** https://github.com/pyinstaller/pyinstaller

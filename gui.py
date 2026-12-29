@@ -12,12 +12,18 @@ import re
 import subprocess
 import sys
 import tkinter as tk
-from tkinter import filedialog, messagebox
-from typing import Optional
+from tkinter import filedialog, messagebox, ttk
+from typing import Dict, List, Optional
 
 import customtkinter as ctk
 from tkinterdnd2 import TkinterDnD, DND_ALL, DND_FILES, DND_TEXT
 
+from bpm_analyzer import (
+    BpmAnalyzerRunner,
+    TrackBpmResult,
+    collect_supported_files,
+    _format_mmss,
+)
 from config_manager import ConfigManager
 from dependency_manager import DependencyManager
 from downloader import MediaDownloader
@@ -65,10 +71,21 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._is_working = False
         self.current_ytdlp_ver = DependencyManager.get_current_ytdlp_version()
 
+        # BPM Analyzer state
+        self._bpm_results: Dict[str, TrackBpmResult] = {}
+        self._selected_bpm_iid: Optional[str] = None
+        self._bpm_multiplier: float = 1.0
+        self._bpm_run_id: int = 0
+        self.bpm_runner = BpmAnalyzerRunner(
+            on_track_done=self._on_bpm_track_done,
+            on_progress=self._on_bpm_progress,
+            on_complete=self._on_bpm_complete,
+        )
+
         # Window Setup
         self.title(f"{self.i18n.t('app_title')} — {self.i18n.t('app_subtitle')}")
-        self.geometry("820x740")
-        self.minsize(740, 640)
+        self.geometry("860x780")
+        self.minsize(780, 680)
 
         # Set Window Icon
         icon_path = get_resource_path("icon.ico")
@@ -197,9 +214,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.tab_download = self.tabview.add(self.i18n.t("tab_download"))
         self.tab_convert = self.tabview.add(self.i18n.t("tab_convert"))
+        self.tab_bpm = self.tabview.add(self.i18n.t("tab_bpm"))
 
         self._build_download_tab()
         self._build_convert_tab()
+        self._build_bpm_tab()
 
     def _build_ffmpeg_banner(self):
         """Displays warning banner if FFmpeg is not found, offering 1-click download."""
@@ -490,6 +509,267 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.convert_btn.grid(row=5, column=0, columnspan=3, sticky="ew", padx=10, pady=(16, 10))
 
+    def _build_bpm_tab(self):
+        """Constructs MixMeister-inspired BPM, 1st-Beat, Offset & Multi-BPM Analyzer tab."""
+        tab = self.tab_bpm
+        tab.grid_columnconfigure(0, weight=1)
+        tab.grid_rowconfigure(1, weight=1)
+
+        # Row 0: Toolbar (Add Files, Add Folder, Clear, Stop + Drag hint)
+        toolbar = ctk.CTkFrame(tab, fg_color="transparent")
+        toolbar.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
+        toolbar.grid_columnconfigure(3, weight=1)
+
+        self.bpm_add_files_btn = ctk.CTkButton(
+            toolbar,
+            text=self.i18n.t("bpm_btn_add_files"),
+            width=125,
+            height=32,
+            command=self._browse_bpm_files,
+        )
+        self.bpm_add_files_btn.grid(row=0, column=0, padx=(0, 6))
+
+        self.bpm_add_folder_btn = ctk.CTkButton(
+            toolbar,
+            text=self.i18n.t("bpm_btn_add_folder"),
+            width=130,
+            height=32,
+            command=self._browse_bpm_folder,
+        )
+        self.bpm_add_folder_btn.grid(row=0, column=1, padx=(0, 6))
+
+        self.bpm_clear_btn = ctk.CTkButton(
+            toolbar,
+            text=self.i18n.t("bpm_btn_clear"),
+            width=75,
+            height=32,
+            fg_color=("#D4C4B0", "#383838"),
+            hover_color=("#BCA993", "#4A4A4A"),
+            text_color=("#2E251A", "#FFFFFF"),
+            command=self._clear_bpm_list,
+        )
+        self.bpm_clear_btn.grid(row=0, column=2, padx=(0, 8))
+
+        self.bpm_drop_hint_lbl = ctk.CTkLabel(
+            toolbar,
+            text=self.i18n.t("bpm_drop_hint"),
+            font=ctk.CTkFont(size=11),
+            text_color=("#6D5D4B", "#A3A3A3"),
+            anchor="e",
+        )
+        self.bpm_drop_hint_lbl.grid(row=0, column=3, sticky="ew", padx=(4, 6))
+
+        self.bpm_stop_btn = ctk.CTkButton(
+            toolbar,
+            text=self.i18n.t("bpm_btn_stop"),
+            width=105,
+            height=32,
+            fg_color="#c92a2a",
+            hover_color="#a61e1e",
+            command=self._stop_bpm_scan,
+        )
+        self.bpm_stop_btn.grid(row=0, column=4)
+        self.bpm_stop_btn.grid_remove()
+
+        # Row 1: Results Table (Treeview)
+        table_frame = ctk.CTkFrame(tab, corner_radius=8, fg_color=("#FAF6ED", "#141414"))
+        table_frame.grid(row=1, column=0, sticky="nsew", padx=8, pady=4)
+        table_frame.grid_columnconfigure(0, weight=1)
+        table_frame.grid_rowconfigure(0, weight=1)
+
+        columns = ("title", "artist", "bpm", "first_beat", "offset")
+        self.bpm_tree = ttk.Treeview(
+            table_frame,
+            columns=columns,
+            show="headings",
+            selectmode="browse",
+            height=7,
+        )
+        self.bpm_tree.heading("title", text=self.i18n.t("bpm_col_title"), anchor="w")
+        self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"), anchor="w")
+        self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="e")
+        self.bpm_tree.heading("first_beat", text=self.i18n.t("bpm_col_first_beat"), anchor="e")
+        self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"), anchor="e")
+
+        self.bpm_tree.column("title", width=250, minwidth=120, anchor="w")
+        self.bpm_tree.column("artist", width=150, minwidth=80, anchor="w")
+        self.bpm_tree.column("bpm", width=145, minwidth=95, anchor="e")
+        self.bpm_tree.column("first_beat", width=90, minwidth=70, anchor="e")
+        self.bpm_tree.column("offset", width=90, minwidth=70, anchor="e")
+
+        self.bpm_tree.grid(row=0, column=0, sticky="nsew", padx=(4, 0), pady=4)
+        self.bpm_tree.bind("<<TreeviewSelect>>", self._on_bpm_row_selected)
+
+        tree_scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.bpm_tree.yview)
+        self.bpm_tree.configure(yscrollcommand=tree_scroll.set)
+        tree_scroll.grid(row=0, column=1, sticky="ns", pady=4, padx=(0, 4))
+
+        self._apply_treeview_theme()
+
+        # Row 2: Selected Track Details & One-Click Copy Panel
+        detail_frame = ctk.CTkFrame(tab, corner_radius=8, fg_color=("#FAF6ED", "#181818"))
+        detail_frame.grid(row=2, column=0, sticky="ew", padx=8, pady=(4, 8))
+        detail_frame.grid_columnconfigure(0, weight=1)
+
+        # Top row of details: values + 0.5x/1x/2x scale
+        vals_row = ctk.CTkFrame(detail_frame, fg_color="transparent")
+        vals_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        vals_row.grid_columnconfigure(0, weight=1)
+
+        self.bpm_detail_summary_lbl = ctk.CTkLabel(
+            vals_row,
+            text=self.i18n.t("bpm_detail_empty"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        )
+        self.bpm_detail_summary_lbl.grid(row=0, column=0, sticky="w")
+
+        # 0.5x / 1x / 2x multiplier selector for half/double-time adjustment
+        self.bpm_mult_var = tk.StringVar(value="1×")
+        self.bpm_mult_seg = ctk.CTkSegmentedButton(
+            vals_row,
+            values=["½×", "1×", "2×"],
+            variable=self.bpm_mult_var,
+            command=self._on_bpm_multiplier_changed,
+            width=120,
+            height=26,
+        )
+        self.bpm_mult_seg.grid(row=0, column=1, sticky="e", padx=(8, 0))
+
+        # Copy buttons row
+        copy_row = ctk.CTkFrame(detail_frame, fg_color="transparent")
+        copy_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(2, 6))
+
+        btn_kwargs = dict(
+            height=28,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#EADBCE", "#2A2A2A"),
+            hover_color=("#D8CBBA", "#3B3B3B"),
+            text_color=("#2E251A", "#F3F4F6"),
+        )
+
+        self.bpm_copy_bpm_btn = ctk.CTkButton(
+            copy_row,
+            text=self.i18n.t("bpm_btn_copy_bpm"),
+            width=105,
+            command=self._copy_selected_bpm,
+            state="disabled",
+            **btn_kwargs,
+        )
+        self.bpm_copy_bpm_btn.pack(side="left", padx=(0, 6))
+
+        self.bpm_copy_beat_btn = ctk.CTkButton(
+            copy_row,
+            text=self.i18n.t("bpm_btn_copy_beat"),
+            width=115,
+            command=self._copy_selected_first_beat,
+            state="disabled",
+            **btn_kwargs,
+        )
+        self.bpm_copy_beat_btn.pack(side="left", padx=(0, 6))
+
+        self.bpm_copy_offset_btn = ctk.CTkButton(
+            copy_row,
+            text=self.i18n.t("bpm_btn_copy_offset"),
+            width=115,
+            command=self._copy_selected_offset,
+            state="disabled",
+            **btn_kwargs,
+        )
+        self.bpm_copy_offset_btn.pack(side="left", padx=(0, 6))
+
+        self.bpm_copy_sm_btn = ctk.CTkButton(
+            copy_row,
+            text=self.i18n.t("bpm_btn_copy_sm"),
+            width=115,
+            command=self._copy_selected_sm,
+            state="disabled",
+            **btn_kwargs,
+        )
+        self.bpm_copy_sm_btn.pack(side="left", padx=(0, 6))
+
+        self.bpm_copy_all_btn = ctk.CTkButton(
+            copy_row,
+            text=self.i18n.t("bpm_btn_copy_all"),
+            width=105,
+            command=self._copy_selected_all,
+            state="disabled",
+            **btn_kwargs,
+        )
+        self.bpm_copy_all_btn.pack(side="left")
+
+        # BPM Changes / Timeline box
+        self.bpm_timeline_lbl = ctk.CTkLabel(
+            detail_frame,
+            text=self.i18n.t("bpm_lbl_timeline"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#6D5D4B", "#A3A3A3"),
+            anchor="w",
+        )
+        self.bpm_timeline_lbl.grid(row=2, column=0, sticky="w", padx=10, pady=(2, 2))
+
+        self.bpm_timeline_box = ctk.CTkTextbox(
+            detail_frame,
+            height=90,
+            font=ctk.CTkFont(family="Consolas", size=11),
+            wrap="none",
+        )
+        self.bpm_timeline_box.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
+        self.bpm_timeline_box.configure(state="disabled")
+
+    def _apply_treeview_theme(self):
+        """Styles the ttk.Treeview to match CustomTkinter Dark or Light appearance."""
+        if not hasattr(self, "bpm_tree"):
+            return
+        mode = ctk.get_appearance_mode()
+        is_dark = mode == "Dark"
+        style = ttk.Style()
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+
+        if is_dark:
+            bg = "#141414"
+            fg = "#F3F4F6"
+            head_bg = "#262626"
+            head_fg = "#F97316"
+            sel_bg = "#F97316"
+            sel_fg = "#111111"
+        else:
+            bg = "#FFFFFF"
+            fg = "#2E251A"
+            head_bg = "#EFE6D6"
+            head_fg = "#2E251A"
+            sel_bg = "#E89A24"
+            sel_fg = "#FFFFFF"
+
+        style.configure(
+            "Treeview",
+            background=bg,
+            foreground=fg,
+            fieldbackground=bg,
+            borderwidth=0,
+            rowheight=24,
+            font=("Segoe UI", 10),
+        )
+        style.configure(
+            "Treeview.Heading",
+            background=head_bg,
+            foreground=head_fg,
+            relief="flat",
+            font=("Segoe UI", 10, "bold"),
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", sel_bg)],
+            foreground=[("selected", sel_fg)],
+        )
+        style.map(
+            "Treeview.Heading",
+            background=[("active", head_bg)],
+        )
+
     def _build_status_and_progress(self):
         """Constructs bottom status bar, progress indicators, and collapsible log console."""
         bottom_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -617,6 +897,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.tab_convert.drop_target_register(DND_ALL)
             self.tab_convert.dnd_bind("<<Drop>>", self._on_video_drop)
 
+            # 3. BPM Tab Drop Registration (files or folders)
+            for widget in (self.tab_bpm, self.bpm_tree, self.bpm_drop_hint_lbl):
+                widget.drop_target_register(DND_ALL)
+                widget.dnd_bind("<<Drop>>", self._on_bpm_drop)
+
             # Hover visual feedback on drop zone
             self.drop_frame.dnd_bind("<<DropEnter>>", lambda e: self.drop_frame.configure(border_width=3, fg_color=("#F3ECE0", "#262626")))
             self.drop_frame.dnd_bind("<<DropLeave>>", lambda e: self.drop_frame.configure(border_width=2, fg_color=("#FAF6ED", "#181818")))
@@ -628,18 +913,23 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
     def _parse_drag_data(self, data: str) -> str:
         """Strips curly braces, extracts clean file path or URL."""
+        items = self._parse_drag_data_list(data)
+        return items[0] if items else ""
+
+    def _parse_drag_data_list(self, data: str) -> List[str]:
+        """Splits TkinterDnD drop payload into a list of clean paths/strings."""
         if not data:
-            return ""
+            return []
         try:
             items = self.tk.splitlist(data)
             if items:
-                return items[0].strip()
+                return [it.strip() for it in items if it and it.strip()]
         except Exception:
             pass
         cleaned = data.strip()
         if cleaned.startswith("{") and cleaned.endswith("}"):
             cleaned = cleaned[1:-1].strip()
-        return cleaned
+        return [cleaned] if cleaned else []
 
     def _on_url_drop(self, event):
         """Triggered when URL or text is dropped onto URL input."""
@@ -771,6 +1061,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         try:
             self.tabview._segmented_button._buttons_dict[self.tabview._name_list[0]].configure(text=self.i18n.t("tab_download"))
             self.tabview._segmented_button._buttons_dict[self.tabview._name_list[1]].configure(text=self.i18n.t("tab_convert"))
+            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[2]].configure(text=self.i18n.t("tab_bpm"))
         except Exception:
             pass
 
@@ -805,6 +1096,26 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         # Convert tab
         self.out_lbl.configure(text=self.i18n.t("output_target"))
         self._sync_convert_mode_ui()
+
+        # BPM tab
+        if hasattr(self, "bpm_add_files_btn"):
+            self.bpm_add_files_btn.configure(text=self.i18n.t("bpm_btn_add_files"))
+            self.bpm_add_folder_btn.configure(text=self.i18n.t("bpm_btn_add_folder"))
+            self.bpm_clear_btn.configure(text=self.i18n.t("bpm_btn_clear"))
+            self.bpm_stop_btn.configure(text=self.i18n.t("bpm_btn_stop"))
+            self.bpm_drop_hint_lbl.configure(text=self.i18n.t("bpm_drop_hint"))
+            self.bpm_tree.heading("title", text=self.i18n.t("bpm_col_title"))
+            self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"))
+            self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"))
+            self.bpm_tree.heading("first_beat", text=self.i18n.t("bpm_col_first_beat"))
+            self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"))
+            self.bpm_timeline_lbl.configure(text=self.i18n.t("bpm_lbl_timeline"))
+            self.bpm_copy_bpm_btn.configure(text=self.i18n.t("bpm_btn_copy_bpm"))
+            self.bpm_copy_beat_btn.configure(text=self.i18n.t("bpm_btn_copy_beat"))
+            self.bpm_copy_offset_btn.configure(text=self.i18n.t("bpm_btn_copy_offset"))
+            self.bpm_copy_sm_btn.configure(text=self.i18n.t("bpm_btn_copy_sm"))
+            self.bpm_copy_all_btn.configure(text=self.i18n.t("bpm_btn_copy_all"))
+            self._render_selected_bpm_details()
 
         # Bottom
         self.open_result_btn.configure(text=self.i18n.t("btn_open_file"))
@@ -922,6 +1233,257 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         """Applies and saves theme preference."""
         ctk.set_appearance_mode(choice)
         self.config_manager.set("theme", choice)
+        self._apply_treeview_theme()
+
+    # ----------------------------------------------------
+    # BPM Analyzer Handlers
+    # ----------------------------------------------------
+
+    def _browse_bpm_files(self):
+        """Opens multi-file picker for BPM analysis."""
+        files = filedialog.askopenfilenames(
+            title=self.i18n.t("bpm_btn_add_files"),
+            filetypes=[
+                ("Audio & Video (MP3, MP4, OGG, WAV, FLAC)", "*.mp3 *.mp4 *.ogg *.wav *.flac"),
+                ("All Files", "*.*"),
+            ],
+        )
+        if files:
+            self._enqueue_bpm_paths(list(files))
+
+    def _browse_bpm_folder(self):
+        """Opens folder picker to scan all supported files inside."""
+        folder = filedialog.askdirectory(title=self.i18n.t("bpm_btn_add_folder"))
+        if folder:
+            self._enqueue_bpm_paths([folder])
+
+    def _on_bpm_drop(self, event):
+        """Handles dropping one or more files/folders onto the BPM tab."""
+        raw_data = getattr(event, "data", "")
+        paths = self._parse_drag_data_list(raw_data)
+        if paths:
+            self._enqueue_bpm_paths(paths)
+
+    def _enqueue_bpm_paths(self, paths: List[str]):
+        """Collects supported files and starts async BPM scan."""
+        files = collect_supported_files(paths)
+        if not files:
+            self.status_lbl.configure(text=f"⚠️ {self.i18n.t('bpm_no_supported_files')}")
+            return
+
+        self.bpm_stop_btn.configure(state="normal")
+        self.bpm_stop_btn.grid()
+        self.progress_bar.set(0.0)
+        self.stats_lbl.configure(text="")
+        self.complete_actions_frame.pack_forget()
+        self._log_message(f"🎵 Starting BPM scan for {len(files)} file(s)...")
+        self._bpm_run_id = self.bpm_runner.start_batch_async(files)
+
+    def _stop_bpm_scan(self):
+        """Cancels an active BPM batch scan."""
+        self._bpm_run_id = self.bpm_runner.cancel()
+        self.bpm_stop_btn.configure(state="normal")
+        self.bpm_stop_btn.grid_remove()
+        self.status_lbl.configure(text=f"⚠️ {self.i18n.t('status_cancelled')}")
+
+    def _clear_bpm_list(self):
+        """Clears the BPM table and details panel."""
+        self._bpm_run_id = self.bpm_runner.cancel()
+        self.bpm_stop_btn.configure(state="normal")
+        self.bpm_stop_btn.grid_remove()
+        for item in self.bpm_tree.get_children():
+            self.bpm_tree.delete(item)
+        self._bpm_results.clear()
+        self._selected_bpm_iid = None
+        self._render_selected_bpm_details()
+
+    def _on_bpm_progress(self, run_id: int, pct: float, cur: int, total: int, filename: str):
+        def _update():
+            if run_id != self._bpm_run_id:
+                return
+            self.progress_bar.set(pct / 100.0)
+            self.status_lbl.configure(
+                text=self.i18n.t("bpm_scanning", cur=cur, total=total, name=filename)
+            )
+        self.after(0, _update)
+
+    def _on_bpm_track_done(self, run_id: int, idx: int, total: int, result: TrackBpmResult):
+        def _insert():
+            if run_id != self._bpm_run_id:
+                return
+            iid = result.filepath
+            self._bpm_results[iid] = result
+            bpm_str = self._format_bpm_for_table(result)
+            beat_str = "—" if result.error else f"{result.first_beat_sec:.3f} s"
+            off_str = "—" if result.error else f"{result.suggested_offset_sec:.3f}"
+            values = (result.title, result.artist, bpm_str, beat_str, off_str)
+
+            if self.bpm_tree.exists(iid):
+                self.bpm_tree.item(iid, values=values)
+            else:
+                self.bpm_tree.insert("", tk.END, iid=iid, values=values)
+
+            if result.error:
+                self._log_message(f"❌ BPM error ({result.title}): {result.error}")
+            else:
+                seg_info = f" [{len(result.segments)} segments]" if result.is_multi_bpm else ""
+                self._log_message(
+                    f"🎵 {result.title}: {result.primary_bpm:.2f} BPM{seg_info}, "
+                    f"1st beat {result.first_beat_sec:.3f}s, offset {result.suggested_offset_sec:.3f}"
+                )
+
+            # Auto-select first track if nothing selected yet
+            if self._selected_bpm_iid is None or self._selected_bpm_iid == iid:
+                self.bpm_tree.selection_set(iid)
+                self._selected_bpm_iid = iid
+                self._render_selected_bpm_details()
+
+            pct = ((idx + 1) / max(1, total)) * 100.0
+            self.progress_bar.set(pct / 100.0)
+        self.after(0, _insert)
+
+    def _on_bpm_complete(self, run_id: int, success: bool, cancelled: bool, detail: str):
+        def _done():
+            if run_id != self._bpm_run_id:
+                return
+            self.bpm_stop_btn.configure(state="normal")
+            self.bpm_stop_btn.grid_remove()
+            if success:
+                self.progress_bar.set(1.0)
+                self.status_lbl.configure(text=f"✅ {self.i18n.t('bpm_scan_done', count=len(self._bpm_results))}")
+            elif cancelled:
+                self.status_lbl.configure(text=f"⚠️ {self.i18n.t('status_cancelled')}")
+            else:
+                self.status_lbl.configure(text=f"❌ {detail or self.i18n.t('status_error')}")
+        self.after(0, _done)
+
+    def _format_bpm_for_table(self, res: TrackBpmResult) -> str:
+        if res.error:
+            return "Error"
+        m = self._bpm_multiplier
+        p = res.primary_bpm * m
+        if res.is_multi_bpm and abs(res.max_bpm - res.min_bpm) >= 1.0:
+            return f"{p:.2f} ({res.min_bpm * m:.1f}–{res.max_bpm * m:.1f})"
+        return f"{p:.2f}"
+
+    def _on_bpm_multiplier_changed(self, choice: str):
+        mult_map = {"½×": 0.5, "1×": 1.0, "2×": 2.0}
+        self._bpm_multiplier = mult_map.get(choice, 1.0)
+        # Refresh BPM column for all rows
+        for iid, res in self._bpm_results.items():
+            if self.bpm_tree.exists(iid):
+                beat_str = "—" if res.error else f"{res.first_beat_sec:.3f} s"
+                off_str = "—" if res.error else f"{res.suggested_offset_sec:.3f}"
+                self.bpm_tree.item(
+                    iid,
+                    values=(res.title, res.artist, self._format_bpm_for_table(res), beat_str, off_str),
+                )
+        self._render_selected_bpm_details()
+
+    def _on_bpm_row_selected(self, _event=None):
+        sel = self.bpm_tree.selection()
+        self._selected_bpm_iid = sel[0] if sel else None
+        self._render_selected_bpm_details()
+
+    def _render_selected_bpm_details(self):
+        """Updates the details summary, copy button states, and BPM timeline box."""
+        if not hasattr(self, "bpm_detail_summary_lbl"):
+            return
+        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
+
+        copy_btns = (
+            self.bpm_copy_bpm_btn,
+            self.bpm_copy_beat_btn,
+            self.bpm_copy_offset_btn,
+            self.bpm_copy_sm_btn,
+            self.bpm_copy_all_btn,
+        )
+
+        self.bpm_timeline_box.configure(state="normal")
+        self.bpm_timeline_box.delete("1.0", tk.END)
+
+        if not res:
+            self.bpm_detail_summary_lbl.configure(text=self.i18n.t("bpm_detail_empty"))
+            for btn in copy_btns:
+                btn.configure(state="disabled")
+            self.bpm_timeline_box.configure(state="disabled")
+            return
+
+        if res.error:
+            self.bpm_detail_summary_lbl.configure(text=f"❌ {res.title}: {res.error}")
+            for btn in copy_btns:
+                btn.configure(state="disabled")
+            self.bpm_timeline_box.configure(state="disabled")
+            return
+
+        m = self._bpm_multiplier
+        bpm_val = res.primary_bpm * m
+        summary = (
+            f"{self.i18n.t('bpm_lbl_bpm')} {bpm_val:.2f}   |   "
+            f"{self.i18n.t('bpm_lbl_first_beat')} {res.first_beat_sec:.3f} s ({res.first_beat_sec * 1000.0:.0f} ms)   |   "
+            f"{self.i18n.t('bpm_lbl_offset')} {res.suggested_offset_sec:.3f}"
+        )
+        self.bpm_detail_summary_lbl.configure(text=summary)
+        for btn in copy_btns:
+            btn.configure(state="normal")
+
+        if res.is_multi_bpm:
+            lines = []
+            for idx, seg in enumerate(res.segments, start=1):
+                lines.append(
+                    f"{idx:2d}.  {_format_mmss(seg.start_sec)} – {_format_mmss(seg.end_sec)}   →   {seg.bpm * m:.2f} BPM"
+                )
+            self.bpm_timeline_box.insert("1.0", "\n".join(lines))
+        else:
+            seg = res.segments[0] if res.segments else None
+            end_str = _format_mmss(seg.end_sec) if seg else _format_mmss(res.duration_sec)
+            self.bpm_timeline_box.insert(
+                "1.0",
+                f"{self.i18n.t('bpm_single_tempo')}:  0:00.000 – {end_str}   →   {bpm_val:.2f} BPM",
+            )
+        self.bpm_timeline_box.configure(state="disabled")
+
+    def _copy_to_clipboard(self, text: str, preview: Optional[str] = None):
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        shown = preview if preview is not None else text
+        msg = self.i18n.t("bpm_copied", val=shown)
+        self.status_lbl.configure(text=msg)
+        self._log_message(msg)
+
+    def _copy_selected_bpm(self):
+        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
+        if res and not res.error:
+            val = f"{res.primary_bpm * self._bpm_multiplier:.2f}"
+            self._copy_to_clipboard(val)
+
+    def _copy_selected_first_beat(self):
+        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
+        if res and not res.error:
+            val = f"{res.first_beat_sec:.3f}"
+            self._copy_to_clipboard(val, f"{val} s")
+
+    def _copy_selected_offset(self):
+        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
+        if res and not res.error:
+            val = f"{res.suggested_offset_sec:.3f}"
+            self._copy_to_clipboard(val)
+
+    def _copy_selected_sm(self):
+        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
+        if res and not res.error:
+            bpms_str = res.format_sm_bpms(multiplier=self._bpm_multiplier)
+            payload = f"#OFFSET:{res.suggested_offset_sec:.3f};\n#BPMS:{bpms_str};"
+            self._copy_to_clipboard(payload, "#OFFSET + #BPMS")
+
+    def _copy_selected_all(self):
+        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
+        if res and not res.error:
+            payload = res.format_summary_text(
+                multiplier=self._bpm_multiplier,
+                scale_label=self.bpm_mult_var.get(),
+            )
+            self._copy_to_clipboard(payload, res.title)
 
     def _toggle_log_view(self):
         """Expands or collapses log viewer."""
