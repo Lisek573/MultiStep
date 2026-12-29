@@ -177,7 +177,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._bpm_results: Dict[str, TrackBpmResult] = {}
         self._selected_bpm_iid: Optional[str] = None
         self._bpm_multiplier: float = 1.0
-        self._bpm_timeline_line_bpms: List[str] = []
+        self._bpm_timeline_row_bpms: Dict[str, str] = {}
         self._bpm_run_id: int = 0
         self.bpm_runner = BpmAnalyzerRunner(
             on_track_done=self._on_bpm_track_done,
@@ -1003,9 +1003,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_tree.configure(yscrollcommand=self.bpm_tree_scroll.set)
         self.bpm_tree_scroll.grid(row=0, column=1, sticky="ns", pady=6, padx=(2, 4))
 
-        self._apply_treeview_theme()
-
-        # Right pane: Selected Track Details, One-Click Copy, and full-height BPM Timeline
+        # Right pane: Full-height BPM Timeline table on top, summary text + copy/scale buttons below
         detail_frame = ctk.CTkFrame(
             split_frame,
             corner_radius=12,
@@ -1015,9 +1013,70 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         detail_frame.grid(row=0, column=1, sticky="nsew", padx=(4, 0), pady=0)
         detail_frame.grid_columnconfigure(0, weight=1)
-        detail_frame.grid_rowconfigure(3, weight=1)
+        detail_frame.grid_rowconfigure(1, weight=1)
 
-        # Row 0 of details: BPM + Offset summary (full width so long locale strings fit cleanly)
+        # Row 0: BPM Timeline label
+        self.bpm_timeline_lbl = ctk.CTkLabel(
+            detail_frame,
+            text=self.i18n.t("bpm_lbl_timeline"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#6D5D4B", "#A3A3A3"),
+            anchor="w",
+        )
+        self.bpm_timeline_lbl.grid(row=0, column=0, sticky="w", padx=10, pady=(8, 4))
+
+        # Row 1: Full-height BPM Timeline Table (generous font & row height for easy clicking)
+        timeline_table_frame = ctk.CTkFrame(
+            detail_frame,
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#181612"),
+        )
+        timeline_table_frame.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 6))
+        timeline_table_frame.grid_columnconfigure(0, weight=1)
+        timeline_table_frame.grid_rowconfigure(0, weight=1)
+
+        tl_columns = ("num", "time", "measure", "beat", "bpm")
+        self.bpm_timeline_tree = ttk.Treeview(
+            timeline_table_frame,
+            columns=tl_columns,
+            show="headings",
+            selectmode="browse",
+            style="MultiStep.Timeline.Treeview",
+            height=6,
+            cursor="hand2",
+        )
+        self.bpm_timeline_tree.heading("num", text="#", anchor="e")
+        self.bpm_timeline_tree.heading("time", text=self.i18n.t("bpm_tl_col_time"), anchor="w")
+        self.bpm_timeline_tree.heading("measure", text=self.i18n.t("bpm_tl_col_measure"), anchor="w")
+        self.bpm_timeline_tree.heading("beat", text=self.i18n.t("bpm_tl_col_beat"), anchor="e")
+        self.bpm_timeline_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="e")
+
+        self.bpm_timeline_tree.column("num", width=32, minwidth=28, anchor="e", stretch=False)
+        self.bpm_timeline_tree.column("time", width=155, minwidth=115, anchor="w", stretch=True)
+        self.bpm_timeline_tree.column("measure", width=105, minwidth=75, anchor="w", stretch=True)
+        self.bpm_timeline_tree.column("beat", width=68, minwidth=60, anchor="e", stretch=False)
+        self.bpm_timeline_tree.column("bpm", width=76, minwidth=70, anchor="e", stretch=False)
+
+        self.bpm_timeline_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
+        self.bpm_timeline_tree.bind("<ButtonRelease-1>", self._on_bpm_timeline_clicked)
+
+        self.bpm_timeline_scroll = ctk.CTkScrollbar(
+            timeline_table_frame,
+            orientation="vertical",
+            width=12,
+            fg_color="transparent",
+            button_color=("#D6C2AA", "#4A4438"),
+            button_hover_color=("#BFA88D", "#5E5748"),
+            command=self.bpm_timeline_tree.yview,
+        )
+        self.bpm_timeline_tree.configure(yscrollcommand=self.bpm_timeline_scroll.set)
+        self.bpm_timeline_scroll.grid(row=0, column=1, sticky="ns", pady=6, padx=(2, 4))
+
+        self._apply_treeview_theme()
+
+        # Row 2: BPM + Offset summary text (first below the BPM Timeline table)
         self.bpm_detail_summary_lbl = ctk.CTkLabel(
             detail_frame,
             text=self.i18n.t("bpm_detail_empty"),
@@ -1026,15 +1085,18 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             justify="left",
             wraplength=440,
         )
-        self.bpm_detail_summary_lbl.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
-        detail_frame.bind(
-            "<Configure>",
-            lambda e: self.bpm_detail_summary_lbl.configure(wraplength=max(200, e.width - 24)),
-        )
+        self.bpm_detail_summary_lbl.grid(row=2, column=0, sticky="ew", padx=10, pady=(2, 4))
 
-        # Row 1 of details: Copy buttons on the left + 0.5x/1x/2x scale selector on the right
+        def _update_detail_wrap(event):
+            scale = detail_frame._get_widget_scaling() if hasattr(detail_frame, "_get_widget_scaling") else 1.0
+            logical_w = event.width / max(0.5, scale)
+            self.bpm_detail_summary_lbl.configure(wraplength=max(200, int(logical_w - 24)))
+
+        detail_frame.bind("<Configure>", _update_detail_wrap)
+
+        # Row 3: Copy buttons on the left + 0.5x/1x/2x scale selector on the right
         copy_row = ctk.CTkFrame(detail_frame, fg_color="transparent")
-        copy_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(2, 6))
+        copy_row.grid(row=3, column=0, sticky="ew", padx=10, pady=(2, 8))
 
         btn_kwargs = dict(
             height=30,
@@ -1079,33 +1141,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.bpm_mult_seg.pack(side="right", padx=(6, 0))
 
-        # Row 2: BPM Timeline label
-        self.bpm_timeline_lbl = ctk.CTkLabel(
-            detail_frame,
-            text=self.i18n.t("bpm_lbl_timeline"),
-            font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=("#6D5D4B", "#A3A3A3"),
-            anchor="w",
-        )
-        self.bpm_timeline_lbl.grid(row=2, column=0, sticky="w", padx=10, pady=(2, 2))
-
-        # Row 3: Full-height BPM Changes / Timeline box (click any line to copy its BPM)
-        self.bpm_timeline_box = ctk.CTkTextbox(
-            detail_frame,
-            font=ctk.CTkFont(family="Consolas", size=11),
-            wrap="none",
-        )
-        self.bpm_timeline_box.grid(row=3, column=0, sticky="nsew", padx=10, pady=(0, 8))
-        self.bpm_timeline_box.configure(state="disabled")
-        if hasattr(self.bpm_timeline_box, "_textbox"):
-            self.bpm_timeline_box._textbox.configure(cursor="hand2")
-            self.bpm_timeline_box._textbox.bind("<Button-1>", self._on_bpm_timeline_clicked)
-            self.bpm_timeline_box._textbox.tag_configure(
-                "copied_line",
-                background="#F97316",
-                foreground="#111111",
-            )
-
     def _apply_treeview_theme(self):
         """Styles the ttk.Treeview to match CustomTkinter Dark or Light appearance."""
         if not hasattr(self, "bpm_tree"):
@@ -1120,6 +1155,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         if is_dark:
             bg = "#181612"
+            alt_bg = "#201D18"
             fg = "#F3EADC"
             head_bg = "#2B2822"
             head_fg = "#EDBA67"
@@ -1127,45 +1163,54 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             sel_fg = "#241808"
         else:
             bg = "#FDFCF8"
+            alt_bg = "#F5ECE0"
             fg = "#311C0F"
             head_bg = "#F1E2CF"
             head_fg = "#311C0F"
             sel_bg = "#F6922E"
             sel_fg = "#311C0F"
 
-        # Strip clam's bright white outer border around Treeview
-        style.layout(
-            "MultiStep.Treeview",
-            [("MultiStep.Treeview.treearea", {"sticky": "nswe"})],
-        )
-        style.configure(
-            "MultiStep.Treeview",
-            background=bg,
-            foreground=fg,
-            fieldbackground=bg,
-            borderwidth=0,
-            highlightthickness=0,
-            relief="flat",
-            rowheight=24,
-            font=("Segoe UI", 10),
-        )
-        style.configure(
-            "MultiStep.Treeview.Heading",
-            background=head_bg,
-            foreground=head_fg,
-            borderwidth=0,
-            relief="flat",
-            font=("Segoe UI", 10, "bold"),
-        )
-        style.map(
-            "MultiStep.Treeview",
-            background=[("selected", sel_bg)],
-            foreground=[("selected", sel_fg)],
-        )
-        style.map(
-            "MultiStep.Treeview.Heading",
-            background=[("active", head_bg)],
-        )
+        # Strip clam's bright white outer border around Treeviews
+        for style_name, row_h, font_spec in (
+            ("MultiStep.Treeview", 24, ("Segoe UI", 10)),
+            ("MultiStep.Timeline.Treeview", 32, ("Segoe UI", 11)),
+        ):
+            style.layout(
+                style_name,
+                [(f"{style_name}.treearea", {"sticky": "nswe"})],
+            )
+            style.configure(
+                style_name,
+                background=bg,
+                foreground=fg,
+                fieldbackground=bg,
+                borderwidth=0,
+                highlightthickness=0,
+                relief="flat",
+                rowheight=row_h,
+                font=font_spec,
+            )
+            style.configure(
+                f"{style_name}.Heading",
+                background=head_bg,
+                foreground=head_fg,
+                borderwidth=0,
+                relief="flat",
+                font=("Segoe UI", 10, "bold"),
+            )
+            style.map(
+                style_name,
+                background=[("selected", sel_bg)],
+                foreground=[("selected", sel_fg)],
+            )
+            style.map(
+                f"{style_name}.Heading",
+                background=[("active", head_bg)],
+            )
+
+        if hasattr(self, "bpm_timeline_tree"):
+            self.bpm_timeline_tree.tag_configure("odd", background=bg, foreground=fg)
+            self.bpm_timeline_tree.tag_configure("even", background=alt_bg, foreground=fg)
 
     def _build_status_and_progress(self):
         """Constructs bottom status bar, progress indicators, and collapsible log console."""
@@ -1457,7 +1502,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             Tooltip(self.bpm_mult_seg, lambda: self.i18n.t("tt_bpm_mult")),
             Tooltip(self.bpm_copy_offset_btn, lambda: self.i18n.t("tt_bpm_copy_offset")),
             Tooltip(self.bpm_copy_sm_btn, lambda: self.i18n.t("tt_bpm_copy_sm")),
-            Tooltip(self.bpm_timeline_box, lambda: self.i18n.t("tt_bpm_timeline")),
+            Tooltip(self.bpm_timeline_tree, lambda: self.i18n.t("tt_bpm_timeline")),
             Tooltip(self.url_entry, lambda: self.i18n.t("tt_fetch_url")),
             Tooltip(self.mode_seg, lambda: self.i18n.t("tt_fetch_mode")),
             Tooltip(self.convert_editor_check, lambda: self.i18n.t("tt_fetch_editor")),
@@ -1525,6 +1570,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"))
             self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"))
             self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"))
+            if hasattr(self, "bpm_timeline_tree"):
+                self.bpm_timeline_tree.heading("time", text=self.i18n.t("bpm_tl_col_time"))
+                self.bpm_timeline_tree.heading("measure", text=self.i18n.t("bpm_tl_col_measure"))
+                self.bpm_timeline_tree.heading("beat", text=self.i18n.t("bpm_tl_col_beat"))
+                self.bpm_timeline_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"))
             self.bpm_timeline_lbl.configure(text=self.i18n.t("bpm_lbl_timeline"))
             self.bpm_copy_offset_btn.configure(text=self.i18n.t("bpm_btn_copy_offset"))
             self.bpm_copy_sm_btn.configure(text=self.i18n.t("bpm_btn_copy_sm"))
@@ -1807,22 +1857,20 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.bpm_copy_sm_btn,
         )
 
-        self._bpm_timeline_line_bpms = []
-        self.bpm_timeline_box.configure(state="normal")
-        self.bpm_timeline_box.delete("1.0", tk.END)
+        self._bpm_timeline_row_bpms = {}
+        for item in self.bpm_timeline_tree.get_children():
+            self.bpm_timeline_tree.delete(item)
 
         if not res:
             self.bpm_detail_summary_lbl.configure(text=self.i18n.t("bpm_detail_empty"))
             for btn in copy_btns:
                 btn.configure(state="disabled")
-            self.bpm_timeline_box.configure(state="disabled")
             return
 
         if res.error:
             self.bpm_detail_summary_lbl.configure(text=f"Error ({res.title}): {res.error}")
             for btn in copy_btns:
                 btn.configure(state="disabled")
-            self.bpm_timeline_box.configure(state="disabled")
             return
 
         m = self._bpm_multiplier
@@ -1837,47 +1885,52 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         seg_beats = res.compute_segment_beats(multiplier=m)
         if res.is_multi_bpm:
-            lines = []
             for idx, (seg, beat_pos, measure, beat_in_m) in enumerate(seg_beats, start=1):
                 seg_bpm = f"{seg.bpm * m:.2f}"
-                self._bpm_timeline_line_bpms.append(seg_bpm)
-                lines.append(
-                    f"{idx:2d}. {_format_mmss(seg.start_sec)}–{_format_mmss(seg.end_sec)} | "
-                    f"M{measure} B{beat_in_m:.3f} (Beat {beat_pos:.3f}) → {seg_bpm} BPM"
+                tag = "odd" if idx % 2 == 1 else "even"
+                iid = self.bpm_timeline_tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        str(idx),
+                        f"{_format_mmss(seg.start_sec)}–{_format_mmss(seg.end_sec)}",
+                        f"M{measure} B{beat_in_m:.3f}",
+                        f"{beat_pos:.3f}",
+                        seg_bpm,
+                    ),
+                    tags=(tag,),
                 )
-            self.bpm_timeline_box.insert("1.0", "\n".join(lines))
+                self._bpm_timeline_row_bpms[iid] = seg_bpm
         else:
             seg = res.segments[0] if res.segments else None
             end_str = _format_mmss(seg.end_sec) if seg else _format_mmss(res.duration_sec)
             bpm_str = f"{bpm_val:.2f}"
-            self._bpm_timeline_line_bpms.append(bpm_str)
-            self.bpm_timeline_box.insert(
-                "1.0",
-                f" 1. 0:00.000–{end_str} | {self.i18n.t('bpm_single_tempo')} → {bpm_str} BPM",
+            iid = self.bpm_timeline_tree.insert(
+                "",
+                "end",
+                values=(
+                    "1",
+                    f"0:00.000–{end_str}",
+                    "M0 B0.000",
+                    "0.000",
+                    bpm_str,
+                ),
+                tags=("odd",),
             )
-        self.bpm_timeline_box.configure(state="disabled")
+            self._bpm_timeline_row_bpms[iid] = bpm_str
 
     def _on_bpm_timeline_clicked(self, event):
-        """Copies the clicked timeline line's BPM number to clipboard with brief visual highlight."""
-        if not self._bpm_timeline_line_bpms or not hasattr(self.bpm_timeline_box, "_textbox"):
+        """Copies the clicked timeline row's BPM number to clipboard."""
+        if not self._bpm_timeline_row_bpms or not hasattr(self, "bpm_timeline_tree"):
             return
-        tb = self.bpm_timeline_box._textbox
-        try:
-            index = tb.index(f"@{event.x},{event.y}")
-            line_num = int(index.split(".")[0])
-            line_bbox = tb.bbox(f"{line_num}.0")
-        except Exception:
+        region = self.bpm_timeline_tree.identify_region(event.x, event.y)
+        if region not in ("cell", "tree"):
             return
-        if not line_bbox or event.y > line_bbox[1] + line_bbox[3]:
-            return "break"
-        idx = line_num - 1
-        if 0 <= idx < len(self._bpm_timeline_line_bpms):
-            bpm_val = self._bpm_timeline_line_bpms[idx]
-            self._copy_to_clipboard(bpm_val)
-            tb.tag_remove("copied_line", "1.0", tk.END)
-            tb.tag_add("copied_line", f"{line_num}.0", f"{line_num}.end")
-            self.after(350, lambda: tb.tag_remove("copied_line", "1.0", tk.END))
-        return "break"
+        row_iid = self.bpm_timeline_tree.identify_row(event.y)
+        if not row_iid or row_iid not in self._bpm_timeline_row_bpms:
+            return
+        self.bpm_timeline_tree.selection_set(row_iid)
+        self._copy_to_clipboard(self._bpm_timeline_row_bpms[row_iid])
 
     def _copy_to_clipboard(self, text: str, preview: Optional[str] = None):
         self.clipboard_clear()
