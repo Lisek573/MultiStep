@@ -972,7 +972,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         table_frame.grid_columnconfigure(0, weight=1)
         table_frame.grid_rowconfigure(0, weight=1)
 
-        columns = ("title", "artist", "bpm", "offset")
+        columns = ("title", "bpm", "offset")
         self.bpm_tree = ttk.Treeview(
             table_frame,
             columns=columns,
@@ -982,13 +982,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             height=6,
         )
         self.bpm_tree.heading("title", text=self.i18n.t("bpm_col_title"), anchor="center")
-        self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"), anchor="center")
         self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="center")
         self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"), anchor="center")
 
-        self.bpm_tree.column("title", width=155, minwidth=85, anchor="center", stretch=True)
-        self.bpm_tree.column("artist", width=95, minwidth=50, anchor="center", stretch=True)
-        self.bpm_tree.column("bpm", width=155, minwidth=105, anchor="center", stretch=True)
+        self.bpm_tree.column("title", width=200, minwidth=100, anchor="center", stretch=True)
+        self.bpm_tree.column("bpm", width=148, minwidth=100, anchor="center", stretch=True)
         self.bpm_tree.column("offset", width=78, minwidth=68, anchor="center", stretch=True)
 
         self.bpm_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
@@ -1020,14 +1018,15 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         detail_frame.grid_columnconfigure(0, weight=1)
         detail_frame.grid_rowconfigure(0, weight=1)
 
-        # Row 0: Full-height BPM Timeline Table (aligned flush with the left track table)
+        # Row 0: Full-height BPM Timeline Table (inset inside detail_frame so rounded border stays intact,
+        # while keeping the same 6px total top/left inset as bpm_tree on the left)
         timeline_table_frame = ctk.CTkFrame(
             detail_frame,
             corner_radius=0,
             border_width=0,
             fg_color="transparent",
         )
-        timeline_table_frame.grid(row=0, column=0, sticky="nsew", padx=0, pady=(0, 4))
+        timeline_table_frame.grid(row=0, column=0, sticky="nsew", padx=4, pady=(4, 4))
         timeline_table_frame.grid_columnconfigure(0, weight=1)
         timeline_table_frame.grid_rowconfigure(0, weight=1)
 
@@ -1053,7 +1052,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_timeline_tree.column("beat", width=72, minwidth=60, anchor="center", stretch=True)
         self.bpm_timeline_tree.column("bpm", width=80, minwidth=70, anchor="center", stretch=True)
 
-        self.bpm_timeline_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=(6, 0))
+        self.bpm_timeline_tree.grid(row=0, column=0, sticky="nsew", padx=(2, 0), pady=(2, 0))
         self.bpm_timeline_tree.bind("<ButtonRelease-1>", self._on_bpm_timeline_clicked)
         self.bpm_timeline_tree.bind("<Configure>", self._schedule_table_elision)
         self.bpm_timeline_tree.bind("<ButtonRelease-1>", self._schedule_table_elision, add="+")
@@ -1068,7 +1067,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             command=self.bpm_timeline_tree.yview,
         )
         self.bpm_timeline_tree.configure(yscrollcommand=self.bpm_timeline_scroll.set)
-        self.bpm_timeline_scroll.grid(row=0, column=1, sticky="ns", pady=(6, 0), padx=(2, 4))
+        self.bpm_timeline_scroll.grid(row=0, column=1, sticky="ns", pady=(2, 0), padx=(2, 0))
 
         self._apply_treeview_theme()
 
@@ -1633,7 +1632,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.bpm_stop_btn.configure(text=self.i18n.t("bpm_btn_stop"))
             self.bpm_drop_hint_lbl.configure(text=self.i18n.t("bpm_drop_hint"))
             self.bpm_tree.heading("title", text=self.i18n.t("bpm_col_title"))
-            self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"))
             self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"))
             self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"))
             if hasattr(self, "bpm_timeline_tree"):
@@ -1847,7 +1845,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self._bpm_results[iid] = result
             bpm_str = self._format_bpm_for_table(result)
             off_str = "—" if result.error else f"{result.suggested_offset_sec:.3f}"
-            raw_values = (result.title, result.artist, bpm_str, off_str)
+            raw_values = (result.title, bpm_str, off_str)
             self._bpm_tree_raw_values[iid] = raw_values
             values = self._elide_row_values(self.bpm_tree, raw_values)
 
@@ -1906,7 +1904,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         for iid, res in self._bpm_results.items():
             if self.bpm_tree.exists(iid):
                 off_str = "—" if res.error else f"{res.suggested_offset_sec:.3f}"
-                raw_vals = (res.title, res.artist, self._format_bpm_for_table(res), off_str)
+                raw_vals = (res.title, self._format_bpm_for_table(res), off_str)
                 self._bpm_tree_raw_values[iid] = raw_vals
                 self.bpm_tree.item(
                     iid,
