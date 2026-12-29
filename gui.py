@@ -307,7 +307,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         }
         self._active_tab: str = self._tab_order[0]
         self._tab_buttons: Dict[str, ctk.CTkButton] = {}
-        self._tab_order_win: Optional[ctk.CTkToplevel] = None
+        self._drag_tab_key: Optional[str] = None
+        self._drag_start_x: int = 0
+        self._drag_moved: bool = False
 
         self.main_card = ctk.CTkFrame(
             self,
@@ -320,34 +322,17 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.main_card.grid_columnconfigure(0, weight=1)
         self.main_card.grid_rowconfigure(1, weight=1)
 
-        # Row 0: Tab header bar (centered .seg track + compact Order button on right)
+        # Row 0: Centered drag-to-reorder .seg tab bar
         tab_header = ctk.CTkFrame(self.main_card, fg_color="transparent")
         tab_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
         tab_header.grid_columnconfigure(0, weight=1)
-        tab_header.grid_columnconfigure(2, weight=1)
 
         self.tab_bar_track = ctk.CTkFrame(
             tab_header,
             corner_radius=10,
             fg_color=("#F1E2CF", "#2B2822"),
         )
-        self.tab_bar_track.grid(row=0, column=1)
-
-        self.tab_order_btn = ctk.CTkButton(
-            tab_header,
-            text=self.i18n.t("btn_tab_order"),
-            width=74,
-            height=28,
-            corner_radius=8,
-            border_width=1,
-            border_color=("#DFCAB2", "#454034"),
-            fg_color=("#FDFCF8", "#2B2822"),
-            hover_color=("#F1E2CF", "#38342C"),
-            text_color=("#775D4F", "#B9AB95"),
-            font=ctk.CTkFont(size=11, weight="bold"),
-            command=self._open_tab_order_dialog,
-        )
-        self.tab_order_btn.grid(row=0, column=2, sticky="e")
+        self.tab_bar_track.grid(row=0, column=0)
 
         # Row 1: Stacked tab frames — all gridded at (0,0) simultaneously so tkraise() causes zero layout jump
         self.tab_stack = ctk.CTkFrame(self.main_card, fg_color="transparent")
@@ -370,31 +355,101 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._build_bpm_tab()
         self._build_download_tab()
 
-        self._rebuild_tab_bar()
+        self._init_tab_bar()
         self._select_tab(self._active_tab)
 
-    def _rebuild_tab_bar(self):
-        """Creates or reorders the segmented tab buttons according to self._tab_order."""
-        for child in self.tab_bar_track.winfo_children():
-            child.destroy()
+    def _init_tab_bar(self):
+        """Creates draggable segmented tab buttons once and packs them in self._tab_order."""
         self._tab_buttons.clear()
-
-        for idx, key in enumerate(self._tab_order):
+        for key in self._tab_order:
             btn = ctk.CTkButton(
                 self.tab_bar_track,
                 text=self.i18n.t(self._tab_key_to_i18n[key]),
-                width=140,
+                width=142,
                 height=32,
                 corner_radius=8,
                 font=ctk.CTkFont(size=13, weight="bold"),
-                command=lambda k=key: self._select_tab(k),
+                command=lambda k=key: self._on_tab_click(k),
             )
+            self._tab_buttons[key] = btn
+            self._bind_tab_drag(btn, key)
+
+        self._pack_tab_buttons()
+        self._style_tab_buttons()
+
+    def _bind_tab_drag(self, btn: ctk.CTkButton, key: str):
+        """Binds pointer press/motion/release on a tab button and its internal widgets for drag reordering."""
+        targets = [btn]
+        for attr in ("_canvas", "_text_label"):
+            inner = getattr(btn, attr, None)
+            if inner is not None:
+                targets.append(inner)
+        for w in targets:
+            w.bind("<ButtonPress-1>", lambda e, k=key: self._on_tab_drag_start(e, k), add="+")
+            w.bind("<B1-Motion>", self._on_tab_drag_motion, add="+")
+            w.bind("<ButtonRelease-1>", self._on_tab_drag_end, add="+")
+
+    def _pack_tab_buttons(self):
+        """Repacks existing tab buttons in self._tab_order without destroying widgets."""
+        for btn in self._tab_buttons.values():
+            btn.pack_forget()
+        for idx, key in enumerate(self._tab_order):
             pad_l = 4 if idx == 0 else 2
             pad_r = 4 if idx == len(self._tab_order) - 1 else 2
-            btn.pack(side="left", padx=(pad_l, pad_r), pady=4)
-            self._tab_buttons[key] = btn
+            self._tab_buttons[key].pack(side="left", padx=(pad_l, pad_r), pady=4)
 
-        self._style_tab_buttons()
+    def _on_tab_click(self, key: str):
+        """Switches tab on normal click (ignored right after a drag reorder)."""
+        if self._drag_moved:
+            return
+        self._select_tab(key)
+
+    def _on_tab_drag_start(self, event, key: str):
+        self._drag_tab_key = key
+        self._drag_start_x = event.x_root
+        self._drag_moved = False
+
+    def _on_tab_drag_motion(self, event):
+        if self._drag_tab_key is None:
+            return
+        if not self._drag_moved and abs(event.x_root - self._drag_start_x) < 12:
+            return
+
+        if not self._drag_moved:
+            self._drag_moved = True
+            self._select_tab(self._drag_tab_key)
+            try:
+                self.tab_bar_track.configure(cursor="sb_h_double_arrow")
+            except Exception:
+                pass
+
+        # Compute target slot index from pointer X relative to tab_bar_track
+        track_x = self.tab_bar_track.winfo_rootx()
+        track_w = max(1, self.tab_bar_track.winfo_width())
+        n = len(self._tab_order)
+        rel = (event.x_root - track_x) / track_w
+        target_idx = max(0, min(n - 1, int(rel * n)))
+        cur_idx = self._tab_order.index(self._drag_tab_key)
+
+        if target_idx != cur_idx:
+            self._tab_order.pop(cur_idx)
+            self._tab_order.insert(target_idx, self._drag_tab_key)
+            self._pack_tab_buttons()
+            self._style_tab_buttons()
+
+    def _on_tab_drag_end(self, _event):
+        if self._drag_tab_key is None:
+            return
+        moved = self._drag_moved
+        self._drag_tab_key = None
+        try:
+            self.tab_bar_track.configure(cursor="")
+        except Exception:
+            pass
+        if moved:
+            self.config_manager.set("tab_order", list(self._tab_order))
+            # Clear flag on next tick so CTkButton's release command doesn't double-trigger
+            self.after(20, lambda: setattr(self, "_drag_moved", False))
 
     def _style_tab_buttons(self):
         """Highlights the active tab with elevated panel surface (.seg > .on)."""
@@ -419,125 +474,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._active_tab = key
         self._tab_frames[key].tkraise()
         self._style_tab_buttons()
-
-    def _open_tab_order_dialog(self):
-        """Opens a compact dialog to reorder tabs and persist the order."""
-        if self._tab_order_win is not None and self._tab_order_win.winfo_exists():
-            self._tab_order_win.lift()
-            self._tab_order_win.focus_force()
-            return
-
-        win = ctk.CTkToplevel(self)
-        win.title(self.i18n.t("tab_order_title"))
-        win.geometry("360x260")
-        win.resizable(False, False)
-        win.transient(self)
-        win.grab_set()
-        self._tab_order_win = win
-
-        # Center over parent window
-        self.update_idletasks()
-        px = self.winfo_rootx() + (self.winfo_width() - 360) // 2
-        py = self.winfo_rooty() + (self.winfo_height() - 260) // 2
-        win.geometry(f"360x260+{max(20, px)}+{max(20, py)}")
-
-        hint = ctk.CTkLabel(
-            win,
-            text=self.i18n.t("tab_order_hint"),
-            font=ctk.CTkFont(size=12),
-            text_color=("#775D4F", "#B9AB95"),
-            wraplength=320,
-            justify="left",
-            anchor="w",
-        )
-        hint.pack(fill="x", padx=18, pady=(16, 10))
-
-        rows_frame = ctk.CTkFrame(win, fg_color="transparent")
-        rows_frame.pack(fill="both", expand=True, padx=18, pady=(0, 8))
-
-        def move_tab(idx: int, delta: int):
-            target = idx + delta
-            if 0 <= target < len(self._tab_order):
-                self._tab_order[idx], self._tab_order[target] = (
-                    self._tab_order[target],
-                    self._tab_order[idx],
-                )
-                self.config_manager.set("tab_order", list(self._tab_order))
-                self._rebuild_tab_bar()
-                render_rows()
-
-        def render_rows():
-            for child in rows_frame.winfo_children():
-                child.destroy()
-            for idx, key in enumerate(self._tab_order):
-                row = ctk.CTkFrame(
-                    rows_frame,
-                    corner_radius=10,
-                    border_width=1,
-                    border_color=("#DFCAB2", "#454034"),
-                    fg_color=("#FDFCF8", "#201E19"),
-                )
-                row.pack(fill="x", pady=4)
-
-                num_lbl = ctk.CTkLabel(
-                    row,
-                    text=f"{idx + 1}.",
-                    width=24,
-                    font=ctk.CTkFont(size=13, weight="bold"),
-                    text_color=("#775D4F", "#B9AB95"),
-                )
-                num_lbl.pack(side="left", padx=(10, 4), pady=7)
-
-                name_lbl = ctk.CTkLabel(
-                    row,
-                    text=self.i18n.t(self._tab_key_to_i18n[key]),
-                    font=ctk.CTkFont(size=13, weight="bold"),
-                    anchor="w",
-                )
-                name_lbl.pack(side="left", fill="x", expand=True, pady=7)
-
-                down_btn = ctk.CTkButton(
-                    row,
-                    text="↓",
-                    width=32,
-                    height=26,
-                    corner_radius=6,
-                    border_width=1,
-                    border_color=("#DFCAB2", "#454034"),
-                    fg_color=("#F8F1E3", "#2B2822"),
-                    hover_color=("#F1E2CF", "#38342C"),
-                    text_color=("#311C0F", "#F3EADC"),
-                    state="disabled" if idx == len(self._tab_order) - 1 else "normal",
-                    command=lambda i=idx: move_tab(i, 1),
-                )
-                down_btn.pack(side="right", padx=(4, 8), pady=6)
-
-                up_btn = ctk.CTkButton(
-                    row,
-                    text="↑",
-                    width=32,
-                    height=26,
-                    corner_radius=6,
-                    border_width=1,
-                    border_color=("#DFCAB2", "#454034"),
-                    fg_color=("#F8F1E3", "#2B2822"),
-                    hover_color=("#F1E2CF", "#38342C"),
-                    text_color=("#311C0F", "#F3EADC"),
-                    state="disabled" if idx == 0 else "normal",
-                    command=lambda i=idx: move_tab(i, -1),
-                )
-                up_btn.pack(side="right", padx=(4, 0), pady=6)
-
-        render_rows()
-
-        done_btn = ctk.CTkButton(
-            win,
-            text=self.i18n.t("btn_done"),
-            height=34,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            command=win.destroy,
-        )
-        done_btn.pack(fill="x", padx=18, pady=(4, 14))
 
     def _build_ffmpeg_banner(self):
         """Displays warning banner if FFmpeg is not found, offering 1-click download."""
@@ -1481,7 +1417,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._tooltips = [
             Tooltip(self.lang_option, lambda: self.i18n.t("tt_lang")),
             Tooltip(self.theme_option, lambda: self.i18n.t("tt_theme")),
-            Tooltip(self.tab_order_btn, lambda: self.i18n.t("tt_tab_order")),
+            *[Tooltip(btn, lambda: self.i18n.t("tt_tab_drag")) for btn in self._tab_buttons.values()],
             Tooltip(self.convert_mode_seg, lambda: self.i18n.t("tt_convert_preset")),
             Tooltip(self.drop_frame, lambda: self.i18n.t("tt_convert_drop")),
             Tooltip(self.drop_icon_lbl, lambda: self.i18n.t("tt_convert_drop")),
@@ -1504,7 +1440,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.title_lbl.configure(text=self.i18n.t("app_title"))
         self.engine_lbl.configure(text=self.i18n.t("engine_status", ver=self.current_ytdlp_ver))
         self.update_engine_btn.configure(text=self.i18n.t("btn_update_ytdlp"))
-        self.tab_order_btn.configure(text=self.i18n.t("btn_tab_order"))
 
         if hasattr(self, "ffmpeg_banner_lbl"):
             self.ffmpeg_banner_lbl.configure(text=self.i18n.t("ffmpeg_missing_banner"))
