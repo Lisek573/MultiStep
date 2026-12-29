@@ -187,8 +187,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         # Window Setup — clean app name only
         self.title(self.i18n.t("app_title"))
-        self.geometry("860x760")
-        self.minsize(780, 660)
+        self.geometry("1040x760")
+        self.minsize(860, 660)
 
         # Set Window Icon (prefer new assets/app_icon.ico, fallback to icon.ico)
         for icon_rel in (os.path.join("assets", "app_icon.ico"), "icon.ico"):
@@ -950,15 +950,22 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_stop_btn.grid(row=0, column=4)
         self.bpm_stop_btn.grid_remove()
 
-        # Row 2: Results Table (borderless Treeview + native CustomTkinter scrollbar)
+        # Row 2: Side-by-side split — Track list on the left, Selected track details & BPM Timeline on the right
+        split_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        split_frame.grid(row=2, column=0, sticky="nsew", padx=8, pady=4)
+        split_frame.grid_rowconfigure(0, weight=1)
+        split_frame.grid_columnconfigure(0, weight=10, uniform="bpm_panes")
+        split_frame.grid_columnconfigure(1, weight=11, uniform="bpm_panes")
+
+        # Left pane: Results Table (borderless Treeview + native CustomTkinter scrollbar)
         table_frame = ctk.CTkFrame(
-            tab,
+            split_frame,
             corner_radius=12,
             border_width=1,
             border_color=("#DFCAB2", "#454034"),
             fg_color=("#FDFCF8", "#181612"),
         )
-        table_frame.grid(row=2, column=0, sticky="nsew", padx=8, pady=4)
+        table_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 4), pady=0)
         table_frame.grid_columnconfigure(0, weight=1)
         table_frame.grid_rowconfigure(0, weight=1)
 
@@ -976,10 +983,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="e")
         self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"), anchor="e")
 
-        self.bpm_tree.column("title", width=290, minwidth=140, anchor="w")
-        self.bpm_tree.column("artist", width=170, minwidth=90, anchor="w")
-        self.bpm_tree.column("bpm", width=155, minwidth=100, anchor="e")
-        self.bpm_tree.column("offset", width=95, minwidth=75, anchor="e")
+        self.bpm_tree.column("title", width=135, minwidth=85, anchor="w", stretch=True)
+        self.bpm_tree.column("artist", width=88, minwidth=45, anchor="w", stretch=True)
+        self.bpm_tree.column("bpm", width=132, minwidth=95, anchor="e", stretch=False)
+        self.bpm_tree.column("offset", width=76, minwidth=68, anchor="e", stretch=False)
 
         self.bpm_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
         self.bpm_tree.bind("<<TreeviewSelect>>", self._on_bpm_row_selected)
@@ -998,43 +1005,34 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self._apply_treeview_theme()
 
-        # Row 3: Selected Track Details & One-Click Copy Panel
+        # Right pane: Selected Track Details, One-Click Copy, and full-height BPM Timeline
         detail_frame = ctk.CTkFrame(
-            tab,
+            split_frame,
             corner_radius=12,
             border_width=1,
             border_color=("#DFCAB2", "#454034"),
             fg_color=("#F8F1E3", "#181612"),
         )
-        detail_frame.grid(row=3, column=0, sticky="ew", padx=8, pady=(4, 4))
+        detail_frame.grid(row=0, column=1, sticky="nsew", padx=(4, 0), pady=0)
         detail_frame.grid_columnconfigure(0, weight=1)
+        detail_frame.grid_rowconfigure(3, weight=1)
 
-        # Top row of details: values + 0.5x/1x/2x scale
-        vals_row = ctk.CTkFrame(detail_frame, fg_color="transparent")
-        vals_row.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
-        vals_row.grid_columnconfigure(0, weight=1)
-
+        # Row 0 of details: BPM + Offset summary (full width so long locale strings fit cleanly)
         self.bpm_detail_summary_lbl = ctk.CTkLabel(
-            vals_row,
+            detail_frame,
             text=self.i18n.t("bpm_detail_empty"),
             font=ctk.CTkFont(size=12, weight="bold"),
             anchor="w",
+            justify="left",
+            wraplength=440,
         )
-        self.bpm_detail_summary_lbl.grid(row=0, column=0, sticky="w")
-
-        # 0.5x / 1x / 2x multiplier selector for half/double-time adjustment
-        self.bpm_mult_var = tk.StringVar(value="1×")
-        self.bpm_mult_seg = ctk.CTkSegmentedButton(
-            vals_row,
-            values=["½×", "1×", "2×"],
-            variable=self.bpm_mult_var,
-            command=self._on_bpm_multiplier_changed,
-            width=120,
-            height=26,
+        self.bpm_detail_summary_lbl.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 4))
+        detail_frame.bind(
+            "<Configure>",
+            lambda e: self.bpm_detail_summary_lbl.configure(wraplength=max(200, e.width - 24)),
         )
-        self.bpm_mult_seg.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
-        # Copy buttons row
+        # Row 1 of details: Copy buttons on the left + 0.5x/1x/2x scale selector on the right
         copy_row = ctk.CTkFrame(detail_frame, fg_color="transparent")
         copy_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(2, 6))
 
@@ -1052,24 +1050,36 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_copy_offset_btn = ctk.CTkButton(
             copy_row,
             text=self.i18n.t("bpm_btn_copy_offset"),
-            width=125,
+            width=115,
             command=self._copy_selected_offset,
             state="disabled",
             **btn_kwargs,
         )
-        self.bpm_copy_offset_btn.pack(side="left", padx=(0, 8))
+        self.bpm_copy_offset_btn.pack(side="left", padx=(0, 6))
 
         self.bpm_copy_sm_btn = ctk.CTkButton(
             copy_row,
             text=self.i18n.t("bpm_btn_copy_sm"),
-            width=125,
+            width=115,
             command=self._copy_selected_sm,
             state="disabled",
             **btn_kwargs,
         )
         self.bpm_copy_sm_btn.pack(side="left")
 
-        # BPM Changes / Timeline box (click any line to copy its BPM)
+        # 0.5x / 1x / 2x multiplier selector for half/double-time adjustment
+        self.bpm_mult_var = tk.StringVar(value="1×")
+        self.bpm_mult_seg = ctk.CTkSegmentedButton(
+            copy_row,
+            values=["½×", "1×", "2×"],
+            variable=self.bpm_mult_var,
+            command=self._on_bpm_multiplier_changed,
+            width=110,
+            height=28,
+        )
+        self.bpm_mult_seg.pack(side="right", padx=(6, 0))
+
+        # Row 2: BPM Timeline label
         self.bpm_timeline_lbl = ctk.CTkLabel(
             detail_frame,
             text=self.i18n.t("bpm_lbl_timeline"),
@@ -1079,13 +1089,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.bpm_timeline_lbl.grid(row=2, column=0, sticky="w", padx=10, pady=(2, 2))
 
+        # Row 3: Full-height BPM Changes / Timeline box (click any line to copy its BPM)
         self.bpm_timeline_box = ctk.CTkTextbox(
             detail_frame,
-            height=95,
             font=ctk.CTkFont(family="Consolas", size=11),
             wrap="none",
         )
-        self.bpm_timeline_box.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
+        self.bpm_timeline_box.grid(row=3, column=0, sticky="nsew", padx=10, pady=(0, 8))
         self.bpm_timeline_box.configure(state="disabled")
         if hasattr(self.bpm_timeline_box, "_textbox"):
             self.bpm_timeline_box._textbox.configure(cursor="hand2")
@@ -1832,8 +1842,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 seg_bpm = f"{seg.bpm * m:.2f}"
                 self._bpm_timeline_line_bpms.append(seg_bpm)
                 lines.append(
-                    f"{idx:2d}.  {_format_mmss(seg.start_sec)} – {_format_mmss(seg.end_sec)}  |  "
-                    f"M{measure} B{beat_in_m:.3f} (Beat {beat_pos:.3f})  →  {seg_bpm} BPM"
+                    f"{idx:2d}. {_format_mmss(seg.start_sec)}–{_format_mmss(seg.end_sec)} | "
+                    f"M{measure} B{beat_in_m:.3f} (Beat {beat_pos:.3f}) → {seg_bpm} BPM"
                 )
             self.bpm_timeline_box.insert("1.0", "\n".join(lines))
         else:
@@ -1843,7 +1853,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self._bpm_timeline_line_bpms.append(bpm_str)
             self.bpm_timeline_box.insert(
                 "1.0",
-                f"{self.i18n.t('bpm_single_tempo')}:  0:00.000 – {end_str}  |  M0 B0.000 (Beat 0.000)  →  {bpm_str} BPM",
+                f" 1. 0:00.000–{end_str} | {self.i18n.t('bpm_single_tempo')} → {bpm_str} BPM",
             )
         self.bpm_timeline_box.configure(state="disabled")
 
@@ -1855,8 +1865,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         try:
             index = tb.index(f"@{event.x},{event.y}")
             line_num = int(index.split(".")[0])
+            line_bbox = tb.bbox(f"{line_num}.0")
         except Exception:
             return
+        if not line_bbox or event.y > line_bbox[1] + line_bbox[3]:
+            return "break"
         idx = line_num - 1
         if 0 <= idx < len(self._bpm_timeline_line_bpms):
             bpm_val = self._bpm_timeline_line_bpms[idx]
