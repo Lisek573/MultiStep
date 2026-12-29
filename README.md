@@ -1,44 +1,67 @@
-# MultiStep — YT-DLP & FFmpeg Media Downloader & Transcoder (Windows GUI)
+<p align="center">
+  <img src="assets/logotype.png" alt="MultiStep — Rhythm Game Multitool" width="560">
+</p>
 
-A modern, native Windows desktop application that wraps `yt-dlp` and `ffmpeg` to download videos/audios and re-encode them into editor-friendly formats (`libx264`, `crf 23`, `aac 192k`).
-
----
-
-## Features
-
-- **🎬 Video Download**: Equivalent to `yt-dlp -f bestvideo+bestaudio --merge-output-format mp4 "<URL>"` with optional quality constraints (1080p, 720p, 480p).
-- **🎵 Audio Only**: Extract high-quality MP3 (192k), M4A (AAC), WAV, or FLAC.
-- **📁 Persistent Folder Selection**: Remembers your preferred destination folder across application restarts.
-- **✂️ Video Editor Transcoding**:
-  - Automatically re-encodes downloaded video using:
-    `ffmpeg -i input.mp4 -c:v libx264 -crf 23 -c:a aac -b:a 192k output_editable.mp4`
-  - Guarantees instant compatibility with editing software (Premiere Pro, DaVinci Resolve, Vegas Pro).
-- **🎞️ Standalone Local File Converter**: Convert local video files to editor-friendly MP4, or quickly convert `.ogg` audio files to 16-bit PCM `.wav`, with drag & drop auto-detection.
-- **🎵 BPM & Offset Analyzer**: Scan `mp3`, `mp4`, `ogg`, `wav`, and `flac` files or folders (with drag & drop) to detect single or multi-BPM tempo changes, 1st beat timestamp, and suggested `#OFFSET` / `#BPMS`, with one-click copy buttons and `½× / 1× / 2×` scaling.
-- **📥 Native Drag & Drop**: Drag links from your browser straight into the URL box, and drop video files into the Converter tab.
-- **🌐 Multi-Language**: Polish (Polski), Japanese (日本語), and English (English) with instant runtime switcher.
-- **🎨 Custom Themes**: Black & Orange (Dark) + Lisia Nora website warm ivory/amber palette (Light).
-- **🔄 Auto-Updates**: In-app 1-click update for `yt-dlp` engine and auto-detection/download of portable FFmpeg.
+<p align="center">
+  <strong>Windows desktop multitool for rhythm game charts and media workflows.</strong><br>
+  Detect multi-BPM tempos and StepMania offsets, convert audio and video, and fetch media through <code>yt-dlp</code>.
+</p>
 
 ---
 
-## How to Run Directly
+## Tools Included
 
-Using the included virtual environment:
+### BPM Analyzer
+- Batch-scan `mp3`, `mp4`, `ogg`, `wav`, and `flac` files or entire folders via drag and drop.
+- Detects single and multi-BPM tempo changes, 1st-beat timing, and suggested StepMania `#OFFSET`.
+- Includes `½× / 1× / 2×` tempo scaling, a 0-based Measure/Beat timeline with click-to-copy BPM values, and one-click **Copy Offset** / **Copy #BPMS** export.
+
+### Local Converter
+- **Video → Editor MP4**: transcodes local video into editing-ready MP4 (`libx264 -crf 23`, `aac 192k`) for Premiere Pro, DaVinci Resolve, and Vegas Pro.
+- **OGG → WAV**: converts `.ogg` audio to uncompressed 16-bit PCM `.wav` (`pcm_s16le`).
+- Drag-and-drop auto-detects video vs. `.ogg` files and switches presets automatically.
+
+### Media Fetch (`yt-dlp` Wrapper)
+- Desktop frontend for `yt-dlp` supporting any URL `yt-dlp` handles.
+- Choose video (`mp4`, Best / 1080p / 720p / 480p) or audio-only extraction (`mp3`, `m4a`, `wav`, `flac`), with optional post-fetch transcoding for video editors.
+- Remembers your output folder and includes one-click `yt-dlp` updates and portable FFmpeg installation.
+
+---
+
+## Interface
+
+- **Languages:** English, Polish (Polski), and Japanese (日本語) with runtime switching.
+- **Themes:** Dark and Light modes.
+
+<p align="center">
+  <img src="assets/screenshot_bpm.png" alt="MultiStep BPM Analyzer tab" width="760">
+</p>
+
+<details>
+  <summary>More screenshots (Local Converter &amp; Media Fetch)</summary>
+  <p align="center">
+    <img src="assets/screenshot_convert.png" alt="MultiStep Local Converter tab" width="760"><br><br>
+    <img src="assets/screenshot_fetch.png" alt="MultiStep Media Fetch tab" width="760">
+  </p>
+</details>
+
+---
+
+## Run from Source
+
+Requires Python 3.10+ on Windows.
+
 ```powershell
 .\.venv\Scripts\python.exe main.py
 ```
 
----
-
-## How to Build Standalone Windows Executable (.exe)
+## Build Standalone Executable
 
 ```powershell
 .\.venv\Scripts\python.exe build_exe.py
 ```
 
-The resulting executable with the custom orange arrow icon will be at:
-`dist\MultiStep.exe`
+Builds a single-file Windows executable with the MultiStep app icon at `dist\MultiStep.exe`.
 
 ---
 
@@ -46,4 +69,4 @@ The resulting executable with the custom orange arrow icon will be at:
 
 MultiStep is licensed under the [MIT License](LICENSE).
 
-This project uses `yt-dlp` (The Unlicense), `CustomTkinter` (CC0-1.0), `tkinterdnd2` (MIT), `Pillow` (MIT-CMU), `darkdetect` (BSD-3-Clause), `NumPy` (BSD-3-Clause), and `PyInstaller` (GPL-2.0+ with bootloader exception). `FFmpeg` (GPL-3.0 for GPL builds) is invoked as an external tool and is not bundled in this repository or executable. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full details and links.
+Uses `yt-dlp` (The Unlicense), `CustomTkinter` (CC0-1.0), `tkinterdnd2` (MIT), `Pillow` (MIT-CMU), `darkdetect` (BSD-3-Clause), `NumPy` (BSD-3-Clause), and `PyInstaller` (GPL-2.0+ with bootloader exception). `FFmpeg` (GPL-3.0 for GPL builds) is invoked externally and is not bundled in this repository or executable. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for details.

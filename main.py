@@ -1,5 +1,5 @@
 """
-Main entry point for YT-DLP GUI application.
+Main entry point for MultiStep — Rhythm Game Multitool.
 """
 
 import ctypes
