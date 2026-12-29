@@ -84,10 +84,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             on_complete=self._on_bpm_complete,
         )
 
-        # Window Setup
-        self.title(f"{self.i18n.t('app_title')} — {self.i18n.t('app_subtitle')}")
-        self.geometry("860x780")
-        self.minsize(780, 680)
+        # Window Setup — clean app name only
+        self.title(self.i18n.t("app_title"))
+        self.geometry("860x760")
+        self.minsize(780, 660)
 
         # Set Window Icon (prefer new assets/app_icon.ico, fallback to icon.ico)
         for icon_rel in (os.path.join("assets", "app_icon.ico"), "icon.ico"):
@@ -114,19 +114,24 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     # ----------------------------------------------------
 
     def _build_header(self):
-        """Header with logo mark, title, subtitle, theme selector, language selector, and engine status."""
-        header_frame = ctk.CTkFrame(
+        """Compact 56px top bar following the Lisia Nora app header pattern."""
+        header_wrap = ctk.CTkFrame(
             self,
             corner_radius=0,
-            fg_color=("#F4EEE2", "#181818"),
+            fg_color=("#FAF0D7", "#1C1913"),
             border_width=0,
         )
-        header_frame.grid(row=0, column=0, sticky="ew", padx=0, pady=0)
-        header_frame.grid_columnconfigure(0, weight=1)
+        header_wrap.grid(row=0, column=0, sticky="ew", padx=0, pady=0)
+        header_wrap.grid_columnconfigure(0, weight=1)
 
-        # Left: Logo + Title & Subtitle
-        brand_row = ctk.CTkFrame(header_frame, fg_color="transparent")
-        brand_row.grid(row=0, column=0, sticky="w", padx=20, pady=(12, 8))
+        header_bar = ctk.CTkFrame(header_wrap, height=56, fg_color="transparent")
+        header_bar.grid(row=0, column=0, sticky="ew", padx=16, pady=0)
+        header_bar.grid_propagate(False)
+        header_bar.grid_columnconfigure(1, weight=1)
+
+        # Left: Logo + App Name only (no subtitle clutter)
+        brand_row = ctk.CTkFrame(header_bar, fg_color="transparent")
+        brand_row.grid(row=0, column=0, sticky="w", pady=11)
 
         self._logo_ctk_img = None
         logo_path = get_resource_path(os.path.join("assets", "logo.png"))
@@ -136,114 +141,82 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 self._logo_ctk_img = ctk.CTkImage(
                     light_image=logo_pil,
                     dark_image=logo_pil,
-                    size=(46, 33),
+                    size=(36, 26),
                 )
                 logo_lbl = ctk.CTkLabel(brand_row, image=self._logo_ctk_img, text="")
-                logo_lbl.pack(side="left", padx=(0, 12))
+                logo_lbl.pack(side="left", padx=(0, 10))
             except Exception as e:
                 print(f"[Logo] Failed to load header logo: {e}")
 
-        title_box = ctk.CTkFrame(brand_row, fg_color="transparent")
-        title_box.pack(side="left")
-
         self.title_lbl = ctk.CTkLabel(
-            title_box,
+            brand_row,
             text=self.i18n.t("app_title"),
-            font=ctk.CTkFont(size=20, weight="bold"),
-            text_color=("#2E251A", "#F3F4F6"),
+            font=ctk.CTkFont(size=18, weight="bold"),
+            text_color=("#311C0F", "#F3EADC"),
         )
-        self.title_lbl.pack(anchor="w")
+        self.title_lbl.pack(side="left")
 
-        self.subtitle_lbl = ctk.CTkLabel(
-            title_box,
-            text=self.i18n.t("app_subtitle"),
-            font=ctk.CTkFont(size=12),
-            text_color=("#5C4D3C", "#A8A8A8"),
-        )
-        self.subtitle_lbl.pack(anchor="w")
-
-        # Right Controls: Language & Theme
-        right_controls = ctk.CTkFrame(header_frame, fg_color="transparent")
-        right_controls.grid(row=0, column=1, sticky="e", padx=20, pady=(12, 8))
-
-        # Language dropdown
-        self.lang_lbl = ctk.CTkLabel(right_controls, text=self.i18n.t("language"), font=ctk.CTkFont(size=12))
-        self.lang_lbl.pack(side="left", padx=(0, 4))
+        # Right: Compact Language & Theme selectors (no redundant labels)
+        right_controls = ctk.CTkFrame(header_bar, fg_color="transparent")
+        right_controls.grid(row=0, column=2, sticky="e", pady=11)
 
         self.lang_option = ctk.CTkOptionMenu(
             right_controls,
             values=["Polski", "English", "日本語"],
-            width=96,
-            height=28,
+            width=92,
+            height=32,
             command=self._on_language_changed,
         )
         current_lang = self.config_manager.get("language", "pl")
         lang_map_inv = {"pl": "Polski", "en": "English", "ja": "日本語"}
         self.lang_option.set(lang_map_inv.get(current_lang, "Polski"))
-        self.lang_option.pack(side="left", padx=(0, 12))
-
-        # Theme dropdown
-        self.theme_lbl = ctk.CTkLabel(right_controls, text=self.i18n.t("theme"), font=ctk.CTkFont(size=12))
-        self.theme_lbl.pack(side="left", padx=(0, 4))
+        self.lang_option.pack(side="left", padx=(0, 8))
 
         self.theme_option = ctk.CTkOptionMenu(
             right_controls,
             values=["Dark", "Light", "System"],
-            width=86,
-            height=28,
+            width=84,
+            height=32,
             command=self._on_theme_changed,
         )
         self.theme_option.set(self.config_manager.get("theme", "Dark"))
         self.theme_option.pack(side="left")
 
-        # Row 1: Engine version status & Update button
-        engine_box = ctk.CTkFrame(header_frame, fg_color="transparent")
-        engine_box.grid(row=1, column=0, columnspan=2, sticky="ew", padx=20, pady=(0, 8))
-        engine_box.grid_columnconfigure(0, weight=1)
-
-        self.engine_lbl = ctk.CTkLabel(
-            engine_box,
-            text=self.i18n.t("engine_status", ver=self.current_ytdlp_ver),
-            font=ctk.CTkFont(size=11),
-            text_color=("#5C4D3C", "#9A9A9A"),
+        # 1px bottom header border (--headerBorder)
+        header_border = ctk.CTkFrame(
+            header_wrap,
+            height=1,
+            corner_radius=0,
+            fg_color=("#E6C354", "#554225"),
         )
-        self.engine_lbl.pack(side="left")
-
-        self.update_engine_btn = ctk.CTkButton(
-            engine_box,
-            text=self.i18n.t("btn_update_ytdlp"),
-            width=120,
-            height=24,
-            corner_radius=5,
-            font=ctk.CTkFont(size=11),
-            fg_color=("#EADBCE", "#262626"),
-            hover_color=("#D8CBBA", "#333333"),
-            text_color=("#2E251A", "#F3F4F6"),
-            command=self._start_ytdlp_update,
-        )
-        self.update_engine_btn.pack(side="right")
+        header_border.grid(row=1, column=0, sticky="ew")
 
     def _build_body(self):
-        """Builds tabs: Fetch (yt-dlp), Convert, BPM Analyzer."""
+        """Builds tabs in multitool order: Convert, BPM Analyzer, Fetch (yt-dlp)."""
         self._build_ffmpeg_banner()
 
         self.tabview = ctk.CTkTabview(
             self,
-            corner_radius=10,
-            fg_color=("#FFFFFF", "#1C1C1C"),
-            segmented_button_fg_color=("#EFE6D6", "#262626"),
-            segmented_button_selected_color=("#E89A24", "#C2410C"),
-            segmented_button_selected_hover_color=("#D48714", "#9A3412"),
+            corner_radius=14,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#201E19"),
+            segmented_button_fg_color=("#F1E2CF", "#2B2822"),
+            segmented_button_selected_color=("#FDFCF8", "#3D382E"),
+            segmented_button_selected_hover_color=("#FFFFFF", "#474136"),
+            segmented_button_unselected_color=("#F1E2CF", "#2B2822"),
+            segmented_button_unselected_hover_color=("#E8D5BD", "#343028"),
+            text_color=("#311C0F", "#F3EADC"),
         )
-        self.tabview.grid(row=2, column=0, sticky="nsew", padx=20, pady=(6, 5))
+        self.tabview.grid(row=2, column=0, sticky="nsew", padx=20, pady=(10, 6))
 
-        self.tab_download = self.tabview.add(self.i18n.t("tab_download"))
         self.tab_convert = self.tabview.add(self.i18n.t("tab_convert"))
         self.tab_bpm = self.tabview.add(self.i18n.t("tab_bpm"))
+        self.tab_download = self.tabview.add(self.i18n.t("tab_download"))
 
-        self._build_download_tab()
         self._build_convert_tab()
         self._build_bpm_tab()
+        self._build_download_tab()
 
     def _build_ffmpeg_banner(self):
         """Displays warning banner if FFmpeg is not found, offering 1-click download."""
@@ -303,25 +276,29 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.paste_btn = ctk.CTkButton(
             url_frame,
             text=self.i18n.t("btn_paste"),
-            width=70,
+            width=72,
             height=36,
-            corner_radius=5,
-            fg_color=("#EADBCE", "#2A2A2A"),
-            hover_color=("#D8CBBA", "#383838"),
-            text_color=("#2E251A", "#F3F4F6"),
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
             command=self._paste_clipboard,
         )
-        self.paste_btn.grid(row=0, column=1, padx=(0, 4))
+        self.paste_btn.grid(row=0, column=1, padx=(0, 6))
 
         self.clear_btn = ctk.CTkButton(
             url_frame,
             text=self.i18n.t("btn_clear"),
-            width=65,
+            width=68,
             height=36,
-            corner_radius=5,
-            fg_color=("#EADBCE", "#2A2A2A"),
-            hover_color=("#D8CBBA", "#383838"),
-            text_color=("#2E251A", "#F3F4F6"),
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
             command=lambda: self.url_entry.delete(0, tk.END),
         )
         self.clear_btn.grid(row=0, column=2)
@@ -376,25 +353,29 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.browse_btn = ctk.CTkButton(
             dir_frame,
             text=self.i18n.t("btn_browse"),
-            width=85,
+            width=88,
             height=34,
-            corner_radius=5,
-            fg_color=("#EADBCE", "#2A2A2A"),
-            hover_color=("#D8CBBA", "#383838"),
-            text_color=("#2E251A", "#F3F4F6"),
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
             command=self._browse_directory,
         )
-        self.browse_btn.grid(row=0, column=1, padx=(0, 4))
+        self.browse_btn.grid(row=0, column=1, padx=(0, 6))
 
         self.open_folder_btn = ctk.CTkButton(
             dir_frame,
             text=self.i18n.t("btn_open_folder"),
-            width=70,
+            width=72,
             height=34,
-            corner_radius=5,
-            fg_color=("#EADBCE", "#2A2A2A"),
-            hover_color=("#D8CBBA", "#383838"),
-            text_color=("#2E251A", "#F3F4F6"),
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
             command=self._open_current_directory,
         )
         self.open_folder_btn.grid(row=0, column=2)
@@ -434,11 +415,40 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.action_btn = ctk.CTkButton(
             btn_frame,
             text=self.i18n.t("btn_download"),
-            height=46,
+            height=44,
             font=ctk.CTkFont(size=15, weight="bold"),
             command=self._toggle_download_action,
         )
         self.action_btn.pack(fill="x", expand=True)
+
+        # 6. Quiet yt-dlp engine footer inside Fetch tab (keeps top header clean)
+        engine_row = ctk.CTkFrame(tab, fg_color="transparent")
+        engine_row.grid(row=5, column=0, columnspan=3, sticky="ew", padx=10, pady=(8, 4))
+        engine_row.grid_columnconfigure(0, weight=1)
+
+        self.engine_lbl = ctk.CTkLabel(
+            engine_row,
+            text=self.i18n.t("engine_status", ver=self.current_ytdlp_ver),
+            font=ctk.CTkFont(size=11),
+            text_color=("#775D4F", "#B9AB95"),
+        )
+        self.engine_lbl.pack(side="left")
+
+        self.update_engine_btn = ctk.CTkButton(
+            engine_row,
+            text=self.i18n.t("btn_update_ytdlp"),
+            width=120,
+            height=28,
+            corner_radius=8,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
+            command=self._start_ytdlp_update,
+        )
+        self.update_engine_btn.pack(side="right")
 
     def _build_convert_tab(self):
         """Constructs standalone local file converter controls (Video→MP4 & OGG→WAV) with Drag & Drop."""
@@ -478,10 +488,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.drop_frame = ctk.CTkFrame(
             tab,
             height=80,
-            corner_radius=6,
+            corner_radius=12,
             border_width=1,
-            fg_color=("#FAF6ED", "#181818"),
-            border_color=("#D8CBBA", "#333333"),
+            fg_color=("#F8F1E3", "#181612"),
+            border_color=("#DFCAB2", "#454034"),
         )
         self.drop_frame.grid(row=2, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 10))
         self.drop_frame.grid_columnconfigure(0, weight=1)
@@ -491,7 +501,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.drop_frame,
             text=self.i18n.t("drop_zone_prompt"),
             font=ctk.CTkFont(size=13),
-            text_color=("#5C4D3C", "#D4D4D4"),
+            text_color=("#775D4F", "#B9AB95"),
             cursor="hand2",
         )
         self.drop_icon_lbl.place(relx=0.5, rely=0.5, anchor="center")
@@ -518,10 +528,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             text=self.i18n.t("btn_choose_video"),
             width=125,
             height=36,
-            corner_radius=5,
-            fg_color=("#EADBCE", "#2A2A2A"),
-            hover_color=("#D8CBBA", "#383838"),
-            text_color=("#2E251A", "#F3F4F6"),
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
             command=self._browse_convert_file,
         )
         self.browse_file_btn.grid(row=0, column=1)
@@ -534,7 +546,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             tab,
             text=self.i18n.t("target_desc_empty"),
             font=ctk.CTkFont(size=12),
-            text_color=("#5C4D3C", "#A8A8A8"),
+            text_color=("#775D4F", "#B9AB95"),
         )
         self.convert_target_lbl.grid(row=4, column=1, sticky="w", padx=10, pady=8)
 
@@ -563,8 +575,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             toolbar,
             text=self.i18n.t("bpm_btn_add_files"),
             width=110,
-            height=32,
-            corner_radius=5,
+            height=34,
+            corner_radius=10,
+            font=ctk.CTkFont(size=13, weight="bold"),
             command=self._browse_bpm_files,
         )
         self.bpm_add_files_btn.grid(row=0, column=0, padx=(0, 6))
@@ -573,11 +586,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             toolbar,
             text=self.i18n.t("bpm_btn_add_folder"),
             width=115,
-            height=32,
-            corner_radius=5,
-            fg_color=("#EADBCE", "#2A2A2A"),
-            hover_color=("#D8CBBA", "#383838"),
-            text_color=("#2E251A", "#F3F4F6"),
+            height=34,
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
             command=self._browse_bpm_folder,
         )
         self.bpm_add_folder_btn.grid(row=0, column=1, padx=(0, 6))
@@ -586,11 +601,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             toolbar,
             text=self.i18n.t("bpm_btn_clear"),
             width=72,
-            height=32,
-            corner_radius=5,
-            fg_color=("#EADBCE", "#2A2A2A"),
-            hover_color=("#D8CBBA", "#383838"),
-            text_color=("#2E251A", "#F3F4F6"),
+            height=34,
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
             command=self._clear_bpm_list,
         )
         self.bpm_clear_btn.grid(row=0, column=2, padx=(0, 8))
@@ -599,7 +616,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             toolbar,
             text=self.i18n.t("bpm_drop_hint"),
             font=ctk.CTkFont(size=11),
-            text_color=("#5C4D3C", "#A8A8A8"),
+            text_color=("#775D4F", "#B9AB95"),
             anchor="e",
         )
         self.bpm_drop_hint_lbl.grid(row=0, column=3, sticky="ew", padx=(4, 6))
@@ -608,10 +625,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             toolbar,
             text=self.i18n.t("bpm_btn_stop"),
             width=95,
-            height=32,
-            corner_radius=5,
-            fg_color="#c92a2a",
-            hover_color="#a61e1e",
+            height=34,
+            corner_radius=10,
+            fg_color=("#AC3037", "#AA363A"),
+            hover_color=("#8F252B", "#8F252B"),
             text_color="#FFFFFF",
             command=self._stop_bpm_scan,
         )
@@ -619,7 +636,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_stop_btn.grid_remove()
 
         # Row 1: Results Table (Treeview)
-        table_frame = ctk.CTkFrame(tab, corner_radius=8, fg_color=("#FAF6ED", "#141414"))
+        table_frame = ctk.CTkFrame(
+            tab,
+            corner_radius=12,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#F8F1E3", "#181612"),
+        )
         table_frame.grid(row=1, column=0, sticky="nsew", padx=8, pady=4)
         table_frame.grid_columnconfigure(0, weight=1)
         table_frame.grid_rowconfigure(0, weight=1)
@@ -652,7 +675,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._apply_treeview_theme()
 
         # Row 2: Selected Track Details & One-Click Copy Panel
-        detail_frame = ctk.CTkFrame(tab, corner_radius=8, fg_color=("#FAF6ED", "#181818"))
+        detail_frame = ctk.CTkFrame(
+            tab,
+            corner_radius=12,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#F8F1E3", "#181612"),
+        )
         detail_frame.grid(row=2, column=0, sticky="ew", padx=8, pady=(4, 8))
         detail_frame.grid_columnconfigure(0, weight=1)
 
@@ -686,11 +715,14 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         copy_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(2, 6))
 
         btn_kwargs = dict(
-            height=28,
+            height=30,
+            corner_radius=8,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
             font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=("#EADBCE", "#2A2A2A"),
-            hover_color=("#D8CBBA", "#3B3B3B"),
-            text_color=("#2E251A", "#F3F4F6"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
         )
 
         self.bpm_copy_offset_btn = ctk.CTkButton(
@@ -753,19 +785,19 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             pass
 
         if is_dark:
-            bg = "#141414"
-            fg = "#F3F4F6"
-            head_bg = "#262626"
-            head_fg = "#F97316"
-            sel_bg = "#F97316"
-            sel_fg = "#111111"
+            bg = "#181612"
+            fg = "#F3EADC"
+            head_bg = "#2B2822"
+            head_fg = "#EDBA67"
+            sel_bg = "#EFAA43"
+            sel_fg = "#241808"
         else:
-            bg = "#FFFFFF"
-            fg = "#2E251A"
-            head_bg = "#EFE6D6"
-            head_fg = "#2E251A"
-            sel_bg = "#E89A24"
-            sel_fg = "#1A140D"
+            bg = "#FDFCF8"
+            fg = "#311C0F"
+            head_bg = "#F1E2CF"
+            head_fg = "#311C0F"
+            sel_bg = "#F6922E"
+            sel_fg = "#311C0F"
 
         style.configure(
             "Treeview",
@@ -929,10 +961,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 widget.dnd_bind("<<Drop>>", self._on_bpm_drop)
 
             # Hover visual feedback on drop zone
-            self.drop_frame.dnd_bind("<<DropEnter>>", lambda e: self.drop_frame.configure(border_width=2, border_color=("#E89A24", "#F97316"), fg_color=("#F3ECE0", "#222222")))
-            self.drop_frame.dnd_bind("<<DropLeave>>", lambda e: self.drop_frame.configure(border_width=1, border_color=("#D8CBBA", "#333333"), fg_color=("#FAF6ED", "#181818")))
-            self.drop_icon_lbl.dnd_bind("<<DropEnter>>", lambda e: self.drop_frame.configure(border_width=2, border_color=("#E89A24", "#F97316"), fg_color=("#F3ECE0", "#222222")))
-            self.drop_icon_lbl.dnd_bind("<<DropLeave>>", lambda e: self.drop_frame.configure(border_width=1, border_color=("#D8CBBA", "#333333"), fg_color=("#FAF6ED", "#181818")))
+            self.drop_frame.dnd_bind("<<DropEnter>>", lambda e: self.drop_frame.configure(border_width=2, border_color=("#F6922E", "#EFAA43"), fg_color=("#F1E2CF", "#2B2822")))
+            self.drop_frame.dnd_bind("<<DropLeave>>", lambda e: self.drop_frame.configure(border_width=1, border_color=("#DFCAB2", "#454034"), fg_color=("#F8F1E3", "#181612")))
+            self.drop_icon_lbl.dnd_bind("<<DropEnter>>", lambda e: self.drop_frame.configure(border_width=2, border_color=("#F6922E", "#EFAA43"), fg_color=("#F1E2CF", "#2B2822")))
+            self.drop_icon_lbl.dnd_bind("<<DropLeave>>", lambda e: self.drop_frame.configure(border_width=1, border_color=("#DFCAB2", "#454034"), fg_color=("#F8F1E3", "#181612")))
 
         except Exception as e:
             print(f"[DragAndDrop] Registration warning: {e}")
@@ -987,7 +1019,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self._set_convert_source_file(norm, auto_detect_mode=True)
             self._log_message(f"File dropped: {norm}")
             # Reset hover border
-            self.drop_frame.configure(border_width=1, border_color=("#D8CBBA", "#333333"), fg_color=("#FAF6ED", "#181818"))
+            self.drop_frame.configure(border_width=1, border_color=("#DFCAB2", "#454034"), fg_color=("#F8F1E3", "#181612"))
 
     def _set_convert_source_file(self, filepath: str, auto_detect_mode: bool = False):
         """Populates convert file entry, optionally auto-switching mode for .ogg or video files."""
@@ -1070,11 +1102,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
     def _refresh_localized_texts(self):
         """Updates all UI widget texts to the active locale."""
-        self.title(f"{self.i18n.t('app_title')} — {self.i18n.t('app_subtitle')}")
+        self.title(self.i18n.t("app_title"))
         self.title_lbl.configure(text=self.i18n.t("app_title"))
-        self.subtitle_lbl.configure(text=self.i18n.t("app_subtitle"))
-        self.lang_lbl.configure(text=self.i18n.t("language"))
-        self.theme_lbl.configure(text=self.i18n.t("theme"))
         self.engine_lbl.configure(text=self.i18n.t("engine_status", ver=self.current_ytdlp_ver))
         self.update_engine_btn.configure(text=self.i18n.t("btn_update_ytdlp"))
 
@@ -1082,12 +1111,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.ffmpeg_banner_lbl.configure(text=self.i18n.t("ffmpeg_missing_banner"))
             self.download_ffmpeg_btn.configure(text=self.i18n.t("btn_download_ffmpeg"))
 
-        # Tabs title text
-        # CustomTkinter CTkTabview tab names:
+        # Tabs title text (order: Convert, BPM Analyzer, Fetch)
         try:
-            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[0]].configure(text=self.i18n.t("tab_download"))
-            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[1]].configure(text=self.i18n.t("tab_convert"))
-            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[2]].configure(text=self.i18n.t("tab_bpm"))
+            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[0]].configure(text=self.i18n.t("tab_convert"))
+            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[1]].configure(text=self.i18n.t("tab_bpm"))
+            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[2]].configure(text=self.i18n.t("tab_download"))
         except Exception:
             pass
 
@@ -1599,32 +1627,32 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if working:
             self.action_btn.configure(
                 text=cancel_text or self.i18n.t("btn_cancel_download"),
-                fg_color="#c92a2a",
-                hover_color="#a61e1e",
+                fg_color=("#AC3037", "#AA363A"),
+                hover_color=("#8F252B", "#8F252B"),
                 text_color="#FFFFFF",
                 state="normal",
             )
             self.convert_btn.configure(
                 text=cancel_text or self.i18n.t("btn_cancel_convert"),
-                fg_color="#c92a2a",
-                hover_color="#a61e1e",
+                fg_color=("#AC3037", "#AA363A"),
+                hover_color=("#8F252B", "#8F252B"),
                 text_color="#FFFFFF",
                 state="normal",
             )
         else:
             self.action_btn.configure(
                 text=self.i18n.t("btn_download"),
-                fg_color=("#E89A24", "#F97316"),
-                hover_color=("#D48714", "#EA580C"),
-                text_color=("#1A140D", "#111111"),
+                fg_color=("#F6922E", "#EFAA43"),
+                hover_color=("#E07E1C", "#D9952E"),
+                text_color=("#311C0F", "#241808"),
                 state="normal",
             )
             convert_btn_key = "btn_convert_ogg_wav" if self.convert_mode_var.get() == "ogg_wav" else "btn_convert"
             self.convert_btn.configure(
                 text=self.i18n.t(convert_btn_key),
-                fg_color=("#E89A24", "#F97316"),
-                hover_color=("#D48714", "#EA580C"),
-                text_color=("#1A140D", "#111111"),
+                fg_color=("#F6922E", "#EFAA43"),
+                hover_color=("#E07E1C", "#D9952E"),
+                text_color=("#311C0F", "#241808"),
                 state="normal",
             )
 
