@@ -75,6 +75,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._bpm_results: Dict[str, TrackBpmResult] = {}
         self._selected_bpm_iid: Optional[str] = None
         self._bpm_multiplier: float = 1.0
+        self._bpm_timeline_line_bpms: List[str] = []
         self._bpm_run_id: int = 0
         self.bpm_runner = BpmAnalyzerRunner(
             on_track_done=self._on_bpm_track_done,
@@ -577,7 +578,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         table_frame.grid_columnconfigure(0, weight=1)
         table_frame.grid_rowconfigure(0, weight=1)
 
-        columns = ("title", "artist", "bpm", "first_beat", "offset")
+        columns = ("title", "artist", "bpm", "offset")
         self.bpm_tree = ttk.Treeview(
             table_frame,
             columns=columns,
@@ -588,14 +589,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_tree.heading("title", text=self.i18n.t("bpm_col_title"), anchor="w")
         self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"), anchor="w")
         self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="e")
-        self.bpm_tree.heading("first_beat", text=self.i18n.t("bpm_col_first_beat"), anchor="e")
         self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"), anchor="e")
 
-        self.bpm_tree.column("title", width=250, minwidth=120, anchor="w")
-        self.bpm_tree.column("artist", width=150, minwidth=80, anchor="w")
-        self.bpm_tree.column("bpm", width=145, minwidth=95, anchor="e")
-        self.bpm_tree.column("first_beat", width=90, minwidth=70, anchor="e")
-        self.bpm_tree.column("offset", width=90, minwidth=70, anchor="e")
+        self.bpm_tree.column("title", width=290, minwidth=140, anchor="w")
+        self.bpm_tree.column("artist", width=170, minwidth=90, anchor="w")
+        self.bpm_tree.column("bpm", width=155, minwidth=100, anchor="e")
+        self.bpm_tree.column("offset", width=95, minwidth=75, anchor="e")
 
         self.bpm_tree.grid(row=0, column=0, sticky="nsew", padx=(4, 0), pady=4)
         self.bpm_tree.bind("<<TreeviewSelect>>", self._on_bpm_row_selected)
@@ -648,57 +647,27 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             text_color=("#2E251A", "#F3F4F6"),
         )
 
-        self.bpm_copy_bpm_btn = ctk.CTkButton(
-            copy_row,
-            text=self.i18n.t("bpm_btn_copy_bpm"),
-            width=105,
-            command=self._copy_selected_bpm,
-            state="disabled",
-            **btn_kwargs,
-        )
-        self.bpm_copy_bpm_btn.pack(side="left", padx=(0, 6))
-
-        self.bpm_copy_beat_btn = ctk.CTkButton(
-            copy_row,
-            text=self.i18n.t("bpm_btn_copy_beat"),
-            width=115,
-            command=self._copy_selected_first_beat,
-            state="disabled",
-            **btn_kwargs,
-        )
-        self.bpm_copy_beat_btn.pack(side="left", padx=(0, 6))
-
         self.bpm_copy_offset_btn = ctk.CTkButton(
             copy_row,
             text=self.i18n.t("bpm_btn_copy_offset"),
-            width=115,
+            width=125,
             command=self._copy_selected_offset,
             state="disabled",
             **btn_kwargs,
         )
-        self.bpm_copy_offset_btn.pack(side="left", padx=(0, 6))
+        self.bpm_copy_offset_btn.pack(side="left", padx=(0, 8))
 
         self.bpm_copy_sm_btn = ctk.CTkButton(
             copy_row,
             text=self.i18n.t("bpm_btn_copy_sm"),
-            width=115,
+            width=125,
             command=self._copy_selected_sm,
             state="disabled",
             **btn_kwargs,
         )
-        self.bpm_copy_sm_btn.pack(side="left", padx=(0, 6))
+        self.bpm_copy_sm_btn.pack(side="left")
 
-        self.bpm_copy_all_btn = ctk.CTkButton(
-            copy_row,
-            text=self.i18n.t("bpm_btn_copy_all"),
-            width=105,
-            command=self._copy_selected_all,
-            state="disabled",
-            **btn_kwargs,
-        )
-        self.bpm_copy_all_btn.pack(side="left")
-
-        # BPM Changes / Timeline box
+        # BPM Changes / Timeline box (click any line to copy its BPM)
         self.bpm_timeline_lbl = ctk.CTkLabel(
             detail_frame,
             text=self.i18n.t("bpm_lbl_timeline"),
@@ -710,12 +679,20 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.bpm_timeline_box = ctk.CTkTextbox(
             detail_frame,
-            height=90,
+            height=95,
             font=ctk.CTkFont(family="Consolas", size=11),
             wrap="none",
         )
         self.bpm_timeline_box.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
         self.bpm_timeline_box.configure(state="disabled")
+        if hasattr(self.bpm_timeline_box, "_textbox"):
+            self.bpm_timeline_box._textbox.configure(cursor="hand2")
+            self.bpm_timeline_box._textbox.bind("<Button-1>", self._on_bpm_timeline_clicked)
+            self.bpm_timeline_box._textbox.tag_configure(
+                "copied_line",
+                background="#F97316",
+                foreground="#111111",
+            )
 
     def _apply_treeview_theme(self):
         """Styles the ttk.Treeview to match CustomTkinter Dark or Light appearance."""
@@ -1107,14 +1084,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.bpm_tree.heading("title", text=self.i18n.t("bpm_col_title"))
             self.bpm_tree.heading("artist", text=self.i18n.t("bpm_col_artist"))
             self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"))
-            self.bpm_tree.heading("first_beat", text=self.i18n.t("bpm_col_first_beat"))
             self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"))
             self.bpm_timeline_lbl.configure(text=self.i18n.t("bpm_lbl_timeline"))
-            self.bpm_copy_bpm_btn.configure(text=self.i18n.t("bpm_btn_copy_bpm"))
-            self.bpm_copy_beat_btn.configure(text=self.i18n.t("bpm_btn_copy_beat"))
             self.bpm_copy_offset_btn.configure(text=self.i18n.t("bpm_btn_copy_offset"))
             self.bpm_copy_sm_btn.configure(text=self.i18n.t("bpm_btn_copy_sm"))
-            self.bpm_copy_all_btn.configure(text=self.i18n.t("bpm_btn_copy_all"))
             self._render_selected_bpm_details()
 
         # Bottom
@@ -1314,9 +1287,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             iid = result.filepath
             self._bpm_results[iid] = result
             bpm_str = self._format_bpm_for_table(result)
-            beat_str = "—" if result.error else f"{result.first_beat_sec:.3f} s"
             off_str = "—" if result.error else f"{result.suggested_offset_sec:.3f}"
-            values = (result.title, result.artist, bpm_str, beat_str, off_str)
+            values = (result.title, result.artist, bpm_str, off_str)
 
             if self.bpm_tree.exists(iid):
                 self.bpm_tree.item(iid, values=values)
@@ -1372,11 +1344,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         # Refresh BPM column for all rows
         for iid, res in self._bpm_results.items():
             if self.bpm_tree.exists(iid):
-                beat_str = "—" if res.error else f"{res.first_beat_sec:.3f} s"
                 off_str = "—" if res.error else f"{res.suggested_offset_sec:.3f}"
                 self.bpm_tree.item(
                     iid,
-                    values=(res.title, res.artist, self._format_bpm_for_table(res), beat_str, off_str),
+                    values=(res.title, res.artist, self._format_bpm_for_table(res), off_str),
                 )
         self._render_selected_bpm_details()
 
@@ -1392,13 +1363,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
 
         copy_btns = (
-            self.bpm_copy_bpm_btn,
-            self.bpm_copy_beat_btn,
             self.bpm_copy_offset_btn,
             self.bpm_copy_sm_btn,
-            self.bpm_copy_all_btn,
         )
 
+        self._bpm_timeline_line_bpms = []
         self.bpm_timeline_box.configure(state="normal")
         self.bpm_timeline_box.delete("1.0", tk.END)
 
@@ -1420,7 +1389,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         bpm_val = res.primary_bpm * m
         summary = (
             f"{self.i18n.t('bpm_lbl_bpm')} {bpm_val:.2f}   |   "
-            f"{self.i18n.t('bpm_lbl_first_beat')} {res.first_beat_sec:.3f} s ({res.first_beat_sec * 1000.0:.0f} ms)   |   "
             f"{self.i18n.t('bpm_lbl_offset')} {res.suggested_offset_sec:.3f}"
         )
         self.bpm_detail_summary_lbl.configure(text=summary)
@@ -1431,19 +1399,42 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if res.is_multi_bpm:
             lines = []
             for idx, (seg, beat_pos, measure, beat_in_m) in enumerate(seg_beats, start=1):
+                seg_bpm = f"{seg.bpm * m:.2f}"
+                self._bpm_timeline_line_bpms.append(seg_bpm)
                 lines.append(
                     f"{idx:2d}.  {_format_mmss(seg.start_sec)} – {_format_mmss(seg.end_sec)}  |  "
-                    f"M{measure} B{beat_in_m:.3f} (Beat {beat_pos:.3f})  →  {seg.bpm * m:.2f} BPM"
+                    f"M{measure} B{beat_in_m:.3f} (Beat {beat_pos:.3f})  →  {seg_bpm} BPM"
                 )
             self.bpm_timeline_box.insert("1.0", "\n".join(lines))
         else:
             seg = res.segments[0] if res.segments else None
             end_str = _format_mmss(seg.end_sec) if seg else _format_mmss(res.duration_sec)
+            bpm_str = f"{bpm_val:.2f}"
+            self._bpm_timeline_line_bpms.append(bpm_str)
             self.bpm_timeline_box.insert(
                 "1.0",
-                f"{self.i18n.t('bpm_single_tempo')}:  0:00.000 – {end_str}  |  M0 B0.000 (Beat 0.000)  →  {bpm_val:.2f} BPM",
+                f"{self.i18n.t('bpm_single_tempo')}:  0:00.000 – {end_str}  |  M0 B0.000 (Beat 0.000)  →  {bpm_str} BPM",
             )
         self.bpm_timeline_box.configure(state="disabled")
+
+    def _on_bpm_timeline_clicked(self, event):
+        """Copies the clicked timeline line's BPM number to clipboard with brief visual highlight."""
+        if not self._bpm_timeline_line_bpms or not hasattr(self.bpm_timeline_box, "_textbox"):
+            return
+        tb = self.bpm_timeline_box._textbox
+        try:
+            index = tb.index(f"@{event.x},{event.y}")
+            line_num = int(index.split(".")[0])
+        except Exception:
+            return
+        idx = line_num - 1
+        if 0 <= idx < len(self._bpm_timeline_line_bpms):
+            bpm_val = self._bpm_timeline_line_bpms[idx]
+            self._copy_to_clipboard(bpm_val)
+            tb.tag_remove("copied_line", "1.0", tk.END)
+            tb.tag_add("copied_line", f"{line_num}.0", f"{line_num}.end")
+            self.after(350, lambda: tb.tag_remove("copied_line", "1.0", tk.END))
+        return "break"
 
     def _copy_to_clipboard(self, text: str, preview: Optional[str] = None):
         self.clipboard_clear()
@@ -1452,18 +1443,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         msg = self.i18n.t("bpm_copied", val=shown)
         self.status_lbl.configure(text=msg)
         self._log_message(msg)
-
-    def _copy_selected_bpm(self):
-        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
-        if res and not res.error:
-            val = f"{res.primary_bpm * self._bpm_multiplier:.2f}"
-            self._copy_to_clipboard(val)
-
-    def _copy_selected_first_beat(self):
-        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
-        if res and not res.error:
-            val = f"{res.first_beat_sec:.3f}"
-            self._copy_to_clipboard(val, f"{val} s")
 
     def _copy_selected_offset(self):
         res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
@@ -1476,15 +1455,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if res and not res.error:
             payload = res.format_sm_bpms(multiplier=self._bpm_multiplier)
             self._copy_to_clipboard(payload, "#BPMS")
-
-    def _copy_selected_all(self):
-        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
-        if res and not res.error:
-            payload = res.format_summary_text(
-                multiplier=self._bpm_multiplier,
-                scale_label=self.bpm_mult_var.get(),
-            )
-            self._copy_to_clipboard(payload, res.title)
 
     def _toggle_log_view(self):
         """Expands or collapses log viewer."""
