@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Callable, Dict, List, Optional
 
 import customtkinter as ctk
@@ -177,7 +177,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._bpm_results: Dict[str, TrackBpmResult] = {}
         self._selected_bpm_iid: Optional[str] = None
         self._bpm_multiplier: float = 1.0
+        self._bpm_tree_raw_values: Dict[str, tuple] = {}
+        self._bpm_timeline_raw_values: Dict[str, tuple] = {}
         self._bpm_timeline_row_bpms: Dict[str, str] = {}
+        self._elide_after_id: Optional[str] = None
         self._bpm_run_id: int = 0
         self.bpm_runner = BpmAnalyzerRunner(
             on_track_done=self._on_bpm_track_done,
@@ -983,13 +986,15 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"), anchor="center")
         self.bpm_tree.heading("offset", text=self.i18n.t("bpm_col_offset"), anchor="center")
 
-        self.bpm_tree.column("title", width=135, minwidth=85, anchor="w", stretch=True)
-        self.bpm_tree.column("artist", width=88, minwidth=45, anchor="w", stretch=True)
-        self.bpm_tree.column("bpm", width=132, minwidth=95, anchor="e", stretch=False)
-        self.bpm_tree.column("offset", width=76, minwidth=68, anchor="e", stretch=False)
+        self.bpm_tree.column("title", width=130, minwidth=85, anchor="w", stretch=True)
+        self.bpm_tree.column("artist", width=80, minwidth=45, anchor="w", stretch=True)
+        self.bpm_tree.column("bpm", width=160, minwidth=110, anchor="e", stretch=False)
+        self.bpm_tree.column("offset", width=78, minwidth=68, anchor="e", stretch=False)
 
         self.bpm_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
         self.bpm_tree.bind("<<TreeviewSelect>>", self._on_bpm_row_selected)
+        self.bpm_tree.bind("<Configure>", self._schedule_table_elision)
+        self.bpm_tree.bind("<ButtonRelease-1>", self._schedule_table_elision, add="+")
 
         self.bpm_tree_scroll = ctk.CTkScrollbar(
             table_frame,
@@ -1051,6 +1056,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.bpm_timeline_tree.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
         self.bpm_timeline_tree.bind("<ButtonRelease-1>", self._on_bpm_timeline_clicked)
+        self.bpm_timeline_tree.bind("<Configure>", self._schedule_table_elision)
+        self.bpm_timeline_tree.bind("<ButtonRelease-1>", self._schedule_table_elision, add="+")
 
         self.bpm_timeline_scroll = ctk.CTkScrollbar(
             timeline_table_frame,
@@ -1102,7 +1109,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_copy_offset_btn = ctk.CTkButton(
             copy_row,
             text=self.i18n.t("bpm_btn_copy_offset"),
-            width=115,
+            width=106,
             command=self._copy_selected_offset,
             state="disabled",
             **btn_kwargs,
@@ -1112,24 +1119,24 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_copy_sm_btn = ctk.CTkButton(
             copy_row,
             text=self.i18n.t("bpm_btn_copy_sm"),
-            width=115,
+            width=106,
             command=self._copy_selected_sm,
             state="disabled",
             **btn_kwargs,
         )
         self.bpm_copy_sm_btn.pack(side="left")
 
-        # 0.5x / 1x / 2x multiplier selector for half/double-time adjustment
-        self.bpm_mult_var = tk.StringVar(value="1×")
+        # Half / Normal / Double multiplier selector for half/double-time adjustment
+        self.bpm_mult_var = tk.StringVar(value="normal")
         self.bpm_mult_seg = ctk.CTkSegmentedButton(
             copy_row,
-            values=["½×", "1×", "2×"],
+            values=["half", "normal", "double"],
             variable=self.bpm_mult_var,
             command=self._on_bpm_multiplier_changed,
-            width=110,
             height=28,
         )
         self.bpm_mult_seg.pack(side="right", padx=(6, 0))
+        self._apply_bpm_mult_labels()
 
     def _apply_treeview_theme(self):
         """Styles the ttk.Treeview to match CustomTkinter Dark or Light appearance."""
@@ -1149,6 +1156,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             fg = "#F3EADC"
             head_bg = "#2B2822"
             head_fg = "#EDBA67"
+            head_sep = "#12100C"
             sel_bg = "#EFAA43"
             sel_fg = "#241808"
         else:
@@ -1157,14 +1165,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             fg = "#311C0F"
             head_bg = "#F1E2CF"
             head_fg = "#311C0F"
+            head_sep = "#BFA78C"
             sel_bg = "#F6922E"
             sel_fg = "#311C0F"
 
-        # Strip clam's bright white outer border around Treeviews
-        for style_name, row_h, font_spec in (
-            ("MultiStep.Treeview", 24, ("Segoe UI", 10)),
-            ("MultiStep.Timeline.Treeview", 32, ("Segoe UI", 11)),
-        ):
+        # Match font size and generous row height across both tables, with visible column grab handles
+        for style_name in ("MultiStep.Treeview", "MultiStep.Timeline.Treeview"):
             style.layout(
                 style_name,
                 [(f"{style_name}.treearea", {"sticky": "nswe"})],
@@ -1177,16 +1183,20 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 borderwidth=0,
                 highlightthickness=0,
                 relief="flat",
-                rowheight=row_h,
-                font=font_spec,
+                rowheight=32,
+                font=("Segoe UI", 11),
             )
             style.configure(
                 f"{style_name}.Heading",
                 background=head_bg,
                 foreground=head_fg,
-                borderwidth=0,
-                relief="flat",
-                font=("Segoe UI", 10, "bold"),
+                bordercolor=head_sep,
+                darkcolor=head_sep,
+                lightcolor=head_sep,
+                borderwidth=1,
+                relief="solid",
+                padding=(8, 8),
+                font=("Segoe UI", 11, "bold"),
             )
             style.map(
                 style_name,
@@ -1196,11 +1206,78 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             style.map(
                 f"{style_name}.Heading",
                 background=[("active", head_bg)],
+                bordercolor=[("active", head_sep)],
             )
 
         if hasattr(self, "bpm_timeline_tree"):
             self.bpm_timeline_tree.tag_configure("odd", background=bg, foreground=fg)
             self.bpm_timeline_tree.tag_configure("even", background=alt_bg, foreground=fg)
+
+    def _apply_bpm_mult_labels(self):
+        """Updates localized Half / Normal / Double labels on the BPM scale segmented button."""
+        if not hasattr(self, "bpm_mult_seg"):
+            return
+        try:
+            self.bpm_mult_seg._buttons_dict["half"].configure(text=self.i18n.t("bpm_mult_half"))
+            self.bpm_mult_seg._buttons_dict["normal"].configure(text=self.i18n.t("bpm_mult_normal"))
+            self.bpm_mult_seg._buttons_dict["double"].configure(text=self.i18n.t("bpm_mult_double"))
+        except Exception:
+            pass
+
+    def _elide_text(self, text: str, max_px: int) -> str:
+        """Truncates text to fit within max_px using Segoe UI 11 metrics, appending '...'."""
+        if not text or max_px <= 12:
+            return text
+        if not hasattr(self, "_table_measure_font"):
+            self._table_measure_font = tkfont.Font(family="Segoe UI", size=11)
+        f = self._table_measure_font
+        if f.measure(text) <= max_px:
+            return text
+        ellipsis = "..."
+        ell_w = f.measure(ellipsis)
+        if max_px <= ell_w:
+            return ellipsis
+        target = max_px - ell_w
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if f.measure(text[:mid]) <= target:
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[:lo].rstrip() + ellipsis
+
+    def _elide_row_values(self, tree: ttk.Treeview, raw_values: tuple) -> tuple:
+        cols = tree["columns"]
+        out = []
+        for col, val in zip(cols, raw_values):
+            col_w = int(tree.column(col, "width"))
+            out.append(self._elide_text(str(val), col_w - 14))
+        return tuple(out)
+
+    def _refresh_table_elision(self, tree: ttk.Treeview, raw_map: Dict[str, tuple]):
+        if not tree or not raw_map:
+            return
+        for iid, raw_vals in list(raw_map.items()):
+            if tree.exists(iid):
+                elided = self._elide_row_values(tree, raw_vals)
+                if tuple(tree.item(iid, "values")) != elided:
+                    tree.item(iid, values=elided)
+
+    def _schedule_table_elision(self, _event=None):
+        if self._elide_after_id is not None:
+            try:
+                self.after_cancel(self._elide_after_id)
+            except Exception:
+                pass
+        self._elide_after_id = self.after(30, self._run_table_elision)
+
+    def _run_table_elision(self):
+        self._elide_after_id = None
+        if hasattr(self, "bpm_tree"):
+            self._refresh_table_elision(self.bpm_tree, self._bpm_tree_raw_values)
+        if hasattr(self, "bpm_timeline_tree"):
+            self._refresh_table_elision(self.bpm_timeline_tree, self._bpm_timeline_raw_values)
 
     def _build_status_and_progress(self):
         """Constructs bottom status bar, progress indicators, and collapsible log console."""
@@ -1567,6 +1644,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 self.bpm_timeline_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"))
             self.bpm_copy_offset_btn.configure(text=self.i18n.t("bpm_btn_copy_offset"))
             self.bpm_copy_sm_btn.configure(text=self.i18n.t("bpm_btn_copy_sm"))
+            self._apply_bpm_mult_labels()
             self._render_selected_bpm_details()
 
         # Bottom
@@ -1748,6 +1826,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         for item in self.bpm_tree.get_children():
             self.bpm_tree.delete(item)
         self._bpm_results.clear()
+        self._bpm_tree_raw_values.clear()
         self._selected_bpm_iid = None
         self._render_selected_bpm_details()
 
@@ -1769,7 +1848,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self._bpm_results[iid] = result
             bpm_str = self._format_bpm_for_table(result)
             off_str = "—" if result.error else f"{result.suggested_offset_sec:.3f}"
-            values = (result.title, result.artist, bpm_str, off_str)
+            raw_values = (result.title, result.artist, bpm_str, off_str)
+            self._bpm_tree_raw_values[iid] = raw_values
+            values = self._elide_row_values(self.bpm_tree, raw_values)
 
             if self.bpm_tree.exists(iid):
                 self.bpm_tree.item(iid, values=values)
@@ -1820,15 +1901,17 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         return f"{p:.2f}"
 
     def _on_bpm_multiplier_changed(self, choice: str):
-        mult_map = {"½×": 0.5, "1×": 1.0, "2×": 2.0}
+        mult_map = {"half": 0.5, "normal": 1.0, "double": 2.0}
         self._bpm_multiplier = mult_map.get(choice, 1.0)
         # Refresh BPM column for all rows
         for iid, res in self._bpm_results.items():
             if self.bpm_tree.exists(iid):
                 off_str = "—" if res.error else f"{res.suggested_offset_sec:.3f}"
+                raw_vals = (res.title, res.artist, self._format_bpm_for_table(res), off_str)
+                self._bpm_tree_raw_values[iid] = raw_vals
                 self.bpm_tree.item(
                     iid,
-                    values=(res.title, res.artist, self._format_bpm_for_table(res), off_str),
+                    values=self._elide_row_values(self.bpm_tree, raw_vals),
                 )
         self._render_selected_bpm_details()
 
@@ -1849,6 +1932,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
 
         self._bpm_timeline_row_bpms = {}
+        self._bpm_timeline_raw_values = {}
         for item in self.bpm_timeline_tree.get_children():
             self.bpm_timeline_tree.delete(item)
 
@@ -1879,35 +1963,39 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             for idx, (seg, beat_pos, measure, beat_in_m) in enumerate(seg_beats, start=1):
                 seg_bpm = f"{seg.bpm * m:.2f}"
                 tag = "odd" if idx % 2 == 1 else "even"
+                raw_vals = (
+                    str(idx),
+                    f"{_format_mmss(seg.start_sec)}–{_format_mmss(seg.end_sec)}",
+                    f"M{measure} B{beat_in_m:.3f}",
+                    f"{beat_pos:.3f}",
+                    seg_bpm,
+                )
                 iid = self.bpm_timeline_tree.insert(
                     "",
                     "end",
-                    values=(
-                        str(idx),
-                        f"{_format_mmss(seg.start_sec)}–{_format_mmss(seg.end_sec)}",
-                        f"M{measure} B{beat_in_m:.3f}",
-                        f"{beat_pos:.3f}",
-                        seg_bpm,
-                    ),
+                    values=self._elide_row_values(self.bpm_timeline_tree, raw_vals),
                     tags=(tag,),
                 )
+                self._bpm_timeline_raw_values[iid] = raw_vals
                 self._bpm_timeline_row_bpms[iid] = seg_bpm
         else:
             seg = res.segments[0] if res.segments else None
             end_str = _format_mmss(seg.end_sec) if seg else _format_mmss(res.duration_sec)
             bpm_str = f"{bpm_val:.2f}"
+            raw_vals = (
+                "1",
+                f"0:00.000–{end_str}",
+                "M0 B0.000",
+                "0.000",
+                bpm_str,
+            )
             iid = self.bpm_timeline_tree.insert(
                 "",
                 "end",
-                values=(
-                    "1",
-                    f"0:00.000–{end_str}",
-                    "M0 B0.000",
-                    "0.000",
-                    bpm_str,
-                ),
+                values=self._elide_row_values(self.bpm_timeline_tree, raw_vals),
                 tags=("odd",),
             )
+            self._bpm_timeline_raw_values[iid] = raw_vals
             self._bpm_timeline_row_bpms[iid] = bpm_str
 
     def _on_bpm_timeline_clicked(self, event):

@@ -14,10 +14,10 @@
 ### BPM Analyzer
 - Batch-scan `mp3`, `mp4`, `ogg`, `wav`, and `flac` files or entire folders via drag and drop.
 - Detects single and multi-BPM tempo changes, 1st-beat timing, and suggested StepMania `#OFFSET`.
-- Includes `½× / 1× / 2×` tempo scaling, a 0-based Measure/Beat timeline with click-to-copy BPM values, and one-click **Copy Offset** / **Copy #BPMS** export.
+- Includes **Half / Normal / Double** tempo scaling, a 0-based Measure/Beat timeline with click-to-copy BPM values, and one-click **Copy Offset** / **Copy #BPMS** export.
 
 ### Local Converter
-- **Video → Editor MP4**: transcodes local video into editing-ready MP4 (`libx264 -crf 23`, `aac 192k`) for Premiere Pro, DaVinci Resolve, and Vegas Pro.
+- **Video → Editor MP4**: transcodes local video into editing-ready MP4 (`libx264 -crf 23`, `aac 192k`).
 - **OGG → WAV**: converts `.ogg` audio to uncompressed 16-bit PCM `.wav` (`pcm_s16le`).
 - Drag-and-drop auto-detects video vs. `.ogg` files and switches presets automatically.
 
