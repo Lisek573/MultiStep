@@ -1,0 +1,1157 @@
+"""
+Modern Windows GUI for yt-dlp & ffmpeg converter using CustomTkinter and TkinterDnD.
+Supports:
+- Drag-and-drop for URLs (Download tab)
+- Drag-and-drop for Video Files (Convert tab)
+- Localization: English, Polish, Japanese with runtime switching
+- Color Themes: Black & Orange (Dark) and Lisia Nora warm ivory/gold (Light)
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tkinter as tk
+from tkinter import filedialog, messagebox
+from typing import Optional
+
+import customtkinter as ctk
+from tkinterdnd2 import TkinterDnD, DND_ALL, DND_FILES, DND_TEXT
+
+from config_manager import ConfigManager
+from dependency_manager import DependencyManager
+from downloader import MediaDownloader
+from locales import I18n, MESSAGES
+
+
+def get_resource_path(relative_path: str) -> str:
+    """Get absolute path to resource, works for dev and PyInstaller bundle."""
+    try:
+        base_path = sys._MEIPASS  # type: ignore
+    except Exception:
+        base_path = os.path.abspath(os.path.dirname(__file__))
+    return os.path.join(base_path, relative_path)
+
+
+class App(ctk.CTk, TkinterDnD.DnDWrapper):
+    """Main Application Window with Drag & Drop and Localization."""
+
+    def __init__(self):
+        super().__init__()
+        self.TkdndVersion = TkinterDnD._require(self)
+
+        self.config_manager = ConfigManager()
+        saved_lang = self.config_manager.get("language", "pl")
+        self.i18n = I18n(saved_lang)
+
+        # Apply custom theme (orange / Lisia Nora palette)
+        theme_path = get_resource_path("orange_theme.json")
+        if os.path.exists(theme_path):
+            try:
+                ctk.set_default_color_theme(theme_path)
+            except Exception as e:
+                print(f"Failed to load orange_theme.json: {e}")
+
+        saved_appearance = self.config_manager.get("theme", "Dark")
+        ctk.set_appearance_mode(saved_appearance)
+
+        self.downloader = MediaDownloader(
+            on_progress=self._on_progress,
+            on_log=self._on_log,
+            on_complete=self._on_complete,
+        )
+
+        self._last_result_file: Optional[str] = None
+        self._is_working = False
+        self.current_ytdlp_ver = DependencyManager.get_current_ytdlp_version()
+
+        # Window Setup
+        self.title(f"{self.i18n.t('app_title')} — {self.i18n.t('app_subtitle')}")
+        self.geometry("820x740")
+        self.minsize(740, 640)
+
+        # Set Window Icon
+        icon_path = get_resource_path("icon.ico")
+        if os.path.exists(icon_path):
+            try:
+                self.iconbitmap(icon_path)
+            except Exception as e:
+                print(f"[Icon] Error setting window icon: {e}")
+
+        # Configure layout
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        self._build_header()
+        self._build_body()
+        self._build_status_and_progress()
+        self._setup_drag_and_drop()
+        self._refresh_localized_texts()
+
+    # ----------------------------------------------------
+    # UI Building
+    # ----------------------------------------------------
+
+    def _build_header(self):
+        """Header with title, subtitle, theme selector, and language selector."""
+        header_frame = ctk.CTkFrame(
+            self,
+            corner_radius=0,
+            fg_color=("#F4EEE2", "#181818"),
+            border_width=0
+        )
+        header_frame.grid(row=0, column=0, sticky="ew", padx=0, pady=0)
+        header_frame.grid_columnconfigure(0, weight=1)
+
+        # Title & Subtitle
+        title_box = ctk.CTkFrame(header_frame, fg_color="transparent")
+        title_box.grid(row=0, column=0, sticky="w", padx=20, pady=12)
+
+        self.title_lbl = ctk.CTkLabel(
+            title_box,
+            text=self.i18n.t("app_title"),
+            font=ctk.CTkFont(size=20, weight="bold"),
+            text_color=("#E89A24", "#F97316"),
+        )
+        self.title_lbl.pack(anchor="w")
+
+        self.subtitle_lbl = ctk.CTkLabel(
+            title_box,
+            text=self.i18n.t("app_subtitle"),
+            font=ctk.CTkFont(size=12),
+            text_color=("#6D5D4B", "#A3A3A3"),
+        )
+        self.subtitle_lbl.pack(anchor="w")
+
+        # Right Controls: Language & Theme
+        right_controls = ctk.CTkFrame(header_frame, fg_color="transparent")
+        right_controls.grid(row=0, column=1, sticky="e", padx=20, pady=12)
+
+        # Language dropdown
+        self.lang_lbl = ctk.CTkLabel(right_controls, text=self.i18n.t("language"), font=ctk.CTkFont(size=12))
+        self.lang_lbl.pack(side="left", padx=(0, 4))
+
+        self.lang_option = ctk.CTkOptionMenu(
+            right_controls,
+            values=["Polski", "English", "日本語"],
+            width=100,
+            command=self._on_language_changed,
+        )
+        current_lang = self.config_manager.get("language", "pl")
+        lang_map_inv = {"pl": "Polski", "en": "English", "ja": "日本語"}
+        self.lang_option.set(lang_map_inv.get(current_lang, "Polski"))
+        self.lang_option.pack(side="left", padx=(0, 14))
+
+        # Theme dropdown
+        self.theme_lbl = ctk.CTkLabel(right_controls, text=self.i18n.t("theme"), font=ctk.CTkFont(size=12))
+        self.theme_lbl.pack(side="left", padx=(0, 4))
+
+        self.theme_option = ctk.CTkOptionMenu(
+            right_controls,
+            values=["Dark", "Light", "System"],
+            width=90,
+            command=self._on_theme_changed,
+        )
+        self.theme_option.set(self.config_manager.get("theme", "Dark"))
+        self.theme_option.pack(side="left")
+
+        # Row 1: Engine version status & Update button
+        engine_box = ctk.CTkFrame(header_frame, fg_color="transparent")
+        engine_box.grid(row=1, column=0, columnspan=2, sticky="ew", padx=20, pady=(0, 8))
+        engine_box.grid_columnconfigure(0, weight=1)
+
+        self.engine_lbl = ctk.CTkLabel(
+            engine_box,
+            text=self.i18n.t("engine_status", ver=self.current_ytdlp_ver),
+            font=ctk.CTkFont(size=11),
+            text_color=("#6D5D4B", "#8C8C8C"),
+        )
+        self.engine_lbl.pack(side="left")
+
+        self.update_engine_btn = ctk.CTkButton(
+            engine_box,
+            text=self.i18n.t("btn_update_ytdlp"),
+            width=135,
+            height=24,
+            font=ctk.CTkFont(size=11),
+            fg_color=("#EADBCE", "#262626"),
+            hover_color=("#D8CBBA", "#333333"),
+            text_color=("#2E251A", "#F3F4F6"),
+            command=self._start_ytdlp_update,
+        )
+        self.update_engine_btn.pack(side="right")
+
+    def _build_body(self):
+        """Builds tabs: Download URL vs Convert Local Video."""
+        self._build_ffmpeg_banner()
+
+        self.tabview = ctk.CTkTabview(
+            self,
+            corner_radius=10,
+            fg_color=("#FFFFFF", "#1C1C1C"),
+            segmented_button_fg_color=("#EFE6D6", "#262626"),
+            segmented_button_selected_color=("#E89A24", "#F97316"),
+            segmented_button_selected_hover_color=("#D48714", "#EA580C"),
+        )
+        self.tabview.grid(row=2, column=0, sticky="nsew", padx=20, pady=(6, 5))
+
+        self.tab_download = self.tabview.add(self.i18n.t("tab_download"))
+        self.tab_convert = self.tabview.add(self.i18n.t("tab_convert"))
+
+        self._build_download_tab()
+        self._build_convert_tab()
+
+    def _build_ffmpeg_banner(self):
+        """Displays warning banner if FFmpeg is not found, offering 1-click download."""
+        if DependencyManager.find_ffmpeg() is not None:
+            return
+
+        self.ffmpeg_banner = ctk.CTkFrame(
+            self,
+            corner_radius=6,
+            fg_color=("#FFF3CD", "#332600"),
+            border_width=1,
+            border_color=("#FFE69C", "#664D00")
+        )
+        self.ffmpeg_banner.grid(row=1, column=0, sticky="ew", padx=20, pady=(6, 2))
+        self.ffmpeg_banner.grid_columnconfigure(0, weight=1)
+
+        self.ffmpeg_banner_lbl = ctk.CTkLabel(
+            self.ffmpeg_banner,
+            text=self.i18n.t("ffmpeg_missing_banner"),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#664D00", "#FFDA6A"),
+            anchor="w"
+        )
+        self.ffmpeg_banner_lbl.grid(row=0, column=0, sticky="w", padx=12, pady=6)
+
+        self.download_ffmpeg_btn = ctk.CTkButton(
+            self.ffmpeg_banner,
+            text=self.i18n.t("btn_download_ffmpeg"),
+            height=26,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            fg_color=("#E89A24", "#F97316"),
+            hover_color=("#D48714", "#EA580C"),
+            command=self._start_ffmpeg_download,
+        )
+        self.download_ffmpeg_btn.grid(row=0, column=1, sticky="e", padx=12, pady=6)
+
+    def _build_download_tab(self):
+        """Constructs URL download controls."""
+        tab = self.tab_download
+        tab.grid_columnconfigure(1, weight=1)
+
+        # 1. URL Row
+        self.url_lbl = ctk.CTkLabel(tab, text=self.i18n.t("url_label"), font=ctk.CTkFont(size=13, weight="bold"))
+        self.url_lbl.grid(row=0, column=0, sticky="w", padx=10, pady=(12, 5))
+
+        url_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        url_frame.grid(row=0, column=1, sticky="ew", padx=10, pady=(12, 5), columnspan=2)
+        url_frame.grid_columnconfigure(0, weight=1)
+
+        self.url_entry = ctk.CTkEntry(
+            url_frame,
+            placeholder_text=self.i18n.t("url_placeholder"),
+            height=36,
+        )
+        self.url_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.paste_btn = ctk.CTkButton(
+            url_frame,
+            text=self.i18n.t("btn_paste"),
+            width=70,
+            height=36,
+            command=self._paste_clipboard,
+        )
+        self.paste_btn.grid(row=0, column=1, padx=(0, 4))
+
+        self.clear_btn = ctk.CTkButton(
+            url_frame,
+            text=self.i18n.t("btn_clear"),
+            width=65,
+            height=36,
+            fg_color=("#D4C4B0", "#383838"),
+            hover_color=("#BCA993", "#4A4A4A"),
+            text_color=("#2E251A", "#FFFFFF"),
+            command=lambda: self.url_entry.delete(0, tk.END),
+        )
+        self.clear_btn.grid(row=0, column=2)
+
+        # 2. Mode Selector: Video vs Audio
+        self.mode_lbl = ctk.CTkLabel(tab, text=self.i18n.t("download_type"), font=ctk.CTkFont(size=13, weight="bold"))
+        self.mode_lbl.grid(row=1, column=0, sticky="w", padx=10, pady=12)
+
+        type_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        type_frame.grid(row=1, column=1, sticky="w", padx=10, pady=12, columnspan=2)
+
+        saved_mode = self.config_manager.get("media_type", "video")
+        self.mode_var = tk.StringVar(value="video" if saved_mode == "video" else "audio")
+        self.mode_seg = ctk.CTkSegmentedButton(
+            type_frame,
+            values=["video", "audio"],
+            variable=self.mode_var,
+            command=self._on_mode_toggled,
+            width=240,
+            height=32,
+        )
+        self.mode_seg.pack(side="left")
+
+        # Format / Quality dropdown
+        self.quality_frame = ctk.CTkFrame(type_frame, fg_color="transparent")
+        self.quality_frame.pack(side="left", padx=(20, 0))
+
+        self.quality_label = ctk.CTkLabel(self.quality_frame, text=self.i18n.t("quality_label_video"), font=ctk.CTkFont(size=12))
+        self.quality_label.pack(side="left", padx=(0, 6))
+
+        self.quality_menu = ctk.CTkOptionMenu(
+            self.quality_frame,
+            values=["Best (Source)", "1080p", "720p", "480p"],
+            width=140,
+            command=self._on_quality_changed,
+        )
+        self.quality_menu.pack(side="left")
+
+        # 3. Save Directory Selection Row
+        self.dir_lbl = ctk.CTkLabel(tab, text=self.i18n.t("save_folder"), font=ctk.CTkFont(size=13, weight="bold"))
+        self.dir_lbl.grid(row=2, column=0, sticky="w", padx=10, pady=12)
+
+        dir_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        dir_frame.grid(row=2, column=1, sticky="ew", padx=10, pady=12, columnspan=2)
+        dir_frame.grid_columnconfigure(0, weight=1)
+
+        self.dir_entry = ctk.CTkEntry(dir_frame, height=34)
+        self.dir_entry.insert(0, self.config_manager.get("download_dir"))
+        self.dir_entry.configure(state="readonly")
+        self.dir_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.browse_btn = ctk.CTkButton(
+            dir_frame,
+            text=self.i18n.t("btn_browse"),
+            width=85,
+            height=34,
+            command=self._browse_directory,
+        )
+        self.browse_btn.grid(row=0, column=1, padx=(0, 4))
+
+        self.open_folder_btn = ctk.CTkButton(
+            dir_frame,
+            text=self.i18n.t("btn_open_folder"),
+            width=70,
+            height=34,
+            fg_color=("#D4C4B0", "#383838"),
+            hover_color=("#BCA993", "#4A4A4A"),
+            text_color=("#2E251A", "#FFFFFF"),
+            command=self._open_current_directory,
+        )
+        self.open_folder_btn.grid(row=0, column=2)
+
+        # 4. Conversion Option
+        self.opt_lbl = ctk.CTkLabel(tab, text=self.i18n.t("options_label"), font=ctk.CTkFont(size=13, weight="bold"))
+        self.opt_lbl.grid(row=3, column=0, sticky="nw", padx=10, pady=12)
+
+        opt_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        opt_frame.grid(row=3, column=1, sticky="w", padx=10, pady=8, columnspan=2)
+
+        self.convert_editor_var = tk.BooleanVar(
+            value=self.config_manager.get("convert_for_editor", False)
+        )
+        self.convert_editor_check = ctk.CTkCheckBox(
+            opt_frame,
+            text=self.i18n.t("chk_convert_editor"),
+            variable=self.convert_editor_var,
+            command=self._on_convert_editor_toggled,
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self.convert_editor_check.pack(anchor="w", pady=(0, 4))
+
+        self.convert_hint_lbl = ctk.CTkLabel(
+            opt_frame,
+            text=self.i18n.t("convert_hint"),
+            font=ctk.CTkFont(size=11),
+            text_color=("#6D5D4B", "#A3A3A3"),
+        )
+        self.convert_hint_lbl.pack(anchor="w")
+
+        # 5. Download Action Button
+        btn_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        btn_frame.grid(row=4, column=0, columnspan=3, sticky="ew", padx=10, pady=(18, 10))
+        btn_frame.grid_columnconfigure((0, 1), weight=1)
+
+        self.action_btn = ctk.CTkButton(
+            btn_frame,
+            text=self.i18n.t("btn_download"),
+            height=46,
+            font=ctk.CTkFont(size=15, weight="bold"),
+            command=self._toggle_download_action,
+        )
+        self.action_btn.pack(fill="x", expand=True)
+
+    def _build_convert_tab(self):
+        """Constructs standalone local file converter controls (Video→MP4 & OGG→WAV) with Drag & Drop."""
+        tab = self.tab_convert
+        tab.grid_columnconfigure(1, weight=1)
+
+        # Row 0: Conversion Mode Selector
+        self.convert_mode_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("convert_mode_label"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+        )
+        self.convert_mode_lbl.grid(row=0, column=0, sticky="w", padx=10, pady=(12, 6))
+
+        self.convert_mode_var = tk.StringVar(value="video_mp4")
+        self.convert_mode_seg = ctk.CTkSegmentedButton(
+            tab,
+            values=["video_mp4", "ogg_wav"],
+            variable=self.convert_mode_var,
+            command=self._on_convert_mode_toggled,
+            width=360,
+            height=32,
+        )
+        self.convert_mode_seg.grid(row=0, column=1, columnspan=2, sticky="w", padx=10, pady=(12, 6))
+
+        # Row 1: Mode description
+        self.convert_info_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("convert_info"),
+            font=ctk.CTkFont(size=12),
+            text_color=("#6D5D4B", "#A3A3A3"),
+            justify="left",
+        )
+        self.convert_info_lbl.grid(row=1, column=0, columnspan=3, sticky="w", padx=10, pady=(4, 10))
+
+        # Row 2: Drag and Drop Box Frame
+        self.drop_frame = ctk.CTkFrame(
+            tab,
+            height=85,
+            corner_radius=8,
+            border_width=2,
+            fg_color=("#FAF6ED", "#181818"),
+            border_color=("#E89A24", "#F97316"),
+        )
+        self.drop_frame.grid(row=2, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 10))
+        self.drop_frame.grid_columnconfigure(0, weight=1)
+        self.drop_frame.grid_propagate(False)
+
+        self.drop_icon_lbl = ctk.CTkLabel(
+            self.drop_frame,
+            text=self.i18n.t("drop_zone_prompt"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            text_color=("#E89A24", "#F97316"),
+            cursor="hand2",
+        )
+        self.drop_icon_lbl.place(relx=0.5, rely=0.5, anchor="center")
+        self.drop_frame.bind("<Button-1>", lambda e: self._browse_convert_file())
+        self.drop_icon_lbl.bind("<Button-1>", lambda e: self._browse_convert_file())
+
+        # Row 3: File Input Row
+        self.file_lbl = ctk.CTkLabel(tab, text=self.i18n.t("source_video"), font=ctk.CTkFont(size=13, weight="bold"))
+        self.file_lbl.grid(row=3, column=0, sticky="w", padx=10, pady=8)
+
+        file_frame = ctk.CTkFrame(tab, fg_color="transparent")
+        file_frame.grid(row=3, column=1, sticky="ew", padx=10, pady=8, columnspan=2)
+        file_frame.grid_columnconfigure(0, weight=1)
+
+        self.convert_file_entry = ctk.CTkEntry(
+            file_frame,
+            placeholder_text=self.i18n.t("convert_placeholder"),
+            height=36,
+        )
+        self.convert_file_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.browse_file_btn = ctk.CTkButton(
+            file_frame,
+            text=self.i18n.t("btn_choose_video"),
+            width=130,
+            height=36,
+            command=self._browse_convert_file,
+        )
+        self.browse_file_btn.grid(row=0, column=1)
+
+        # Row 4: Output target
+        self.out_lbl = ctk.CTkLabel(tab, text=self.i18n.t("output_target"), font=ctk.CTkFont(size=13, weight="bold"))
+        self.out_lbl.grid(row=4, column=0, sticky="w", padx=10, pady=8)
+
+        self.convert_target_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("target_desc_empty"),
+            font=ctk.CTkFont(size=12, slant="italic"),
+            text_color=("#6D5D4B", "#A3A3A3"),
+        )
+        self.convert_target_lbl.grid(row=4, column=1, sticky="w", padx=10, pady=8)
+
+        # Row 5: Convert button
+        self.convert_btn = ctk.CTkButton(
+            tab,
+            text=self.i18n.t("btn_convert"),
+            height=46,
+            font=ctk.CTkFont(size=15, weight="bold"),
+            command=self._start_standalone_convert,
+        )
+        self.convert_btn.grid(row=5, column=0, columnspan=3, sticky="ew", padx=10, pady=(16, 10))
+
+    def _build_status_and_progress(self):
+        """Constructs bottom status bar, progress indicators, and collapsible log console."""
+        bottom_frame = ctk.CTkFrame(self, fg_color="transparent")
+        bottom_frame.grid(row=3, column=0, sticky="nsew", padx=20, pady=(0, 15))
+        bottom_frame.grid_columnconfigure(0, weight=1)
+
+        # Status text and speed/ETA indicators
+        status_row = ctk.CTkFrame(bottom_frame, fg_color="transparent")
+        status_row.pack(fill="x", pady=(5, 4))
+
+        self.status_lbl = ctk.CTkLabel(
+            status_row,
+            text=self.i18n.t("status_ready"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            anchor="w",
+        )
+        self.status_lbl.pack(side="left")
+
+        self.stats_lbl = ctk.CTkLabel(
+            status_row,
+            text="",
+            font=ctk.CTkFont(size=11),
+            text_color=("#6D5D4B", "#A3A3A3"),
+            anchor="e",
+        )
+        self.stats_lbl.pack(side="right")
+
+        # Progress bar
+        self.progress_bar = ctk.CTkProgressBar(bottom_frame, height=12)
+        self.progress_bar.set(0.0)
+        self.progress_bar.pack(fill="x", pady=(0, 8))
+
+        # Quick action row (shown on complete)
+        self.complete_actions_frame = ctk.CTkFrame(bottom_frame, fg_color="transparent")
+        self.complete_actions_frame.pack(fill="x", pady=(0, 8))
+
+        self.open_result_btn = ctk.CTkButton(
+            self.complete_actions_frame,
+            text=self.i18n.t("btn_open_file"),
+            width=120,
+            height=30,
+            fg_color="#2b8a3e",
+            hover_color="#237032",
+            command=self._open_result_file,
+        )
+        self.open_result_btn.pack(side="left", padx=(0, 8))
+
+        self.open_result_folder_btn = ctk.CTkButton(
+            self.complete_actions_frame,
+            text=self.i18n.t("btn_show_in_folder"),
+            width=140,
+            height=30,
+            fg_color=("#D4C4B0", "#383838"),
+            hover_color=("#BCA993", "#4A4A4A"),
+            text_color=("#2E251A", "#FFFFFF"),
+            command=self._open_result_folder,
+        )
+        self.open_result_folder_btn.pack(side="left")
+        self.complete_actions_frame.pack_forget()
+
+        # Log toggle button & Log text area
+        log_header = ctk.CTkFrame(bottom_frame, fg_color="transparent")
+        log_header.pack(fill="x", pady=(2, 4))
+
+        self.log_toggle_btn = ctk.CTkButton(
+            log_header,
+            text=self.i18n.t("btn_show_log"),
+            width=160,
+            height=24,
+            font=ctk.CTkFont(size=11),
+            fg_color="transparent",
+            text_color=("#6D5D4B", "#A3A3A3"),
+            hover_color=("#EFE6D6", "#262626"),
+            anchor="w",
+            command=self._toggle_log_view,
+        )
+        self.log_toggle_btn.pack(side="left")
+
+        self.copy_log_btn = ctk.CTkButton(
+            log_header,
+            text=self.i18n.t("btn_copy_log"),
+            width=80,
+            height=22,
+            font=ctk.CTkFont(size=10),
+            fg_color="transparent",
+            text_color=("#6D5D4B", "#A3A3A3"),
+            hover_color=("#EFE6D6", "#262626"),
+            command=self._copy_log,
+        )
+
+        self.log_textbox = ctk.CTkTextbox(
+            bottom_frame,
+            height=130,
+            font=ctk.CTkFont(family="Consolas", size=11),
+            wrap="word",
+        )
+        self._log_visible = False
+
+    # ----------------------------------------------------
+    # Drag and Drop Setup & Handlers
+    # ----------------------------------------------------
+
+    def _setup_drag_and_drop(self):
+        """Enables OLE drag-and-drop on URL entry and Convert tab."""
+        try:
+            # 1. URL Entry Drop Registration
+            self.url_entry.drop_target_register(DND_ALL)
+            self.url_entry.dnd_bind("<<Drop>>", self._on_url_drop)
+            if hasattr(self.url_entry, "_entry"):
+                self.url_entry._entry.drop_target_register(DND_ALL)
+                self.url_entry._entry.dnd_bind("<<Drop>>", self._on_url_drop)
+
+            # 2. Convert Tab Drop Zone & Entry Registration
+            self.drop_frame.drop_target_register(DND_ALL)
+            self.drop_frame.dnd_bind("<<Drop>>", self._on_video_drop)
+            self.drop_icon_lbl.drop_target_register(DND_ALL)
+            self.drop_icon_lbl.dnd_bind("<<Drop>>", self._on_video_drop)
+
+            self.convert_file_entry.drop_target_register(DND_ALL)
+            self.convert_file_entry.dnd_bind("<<Drop>>", self._on_video_drop)
+            if hasattr(self.convert_file_entry, "_entry"):
+                self.convert_file_entry._entry.drop_target_register(DND_ALL)
+                self.convert_file_entry._entry.dnd_bind("<<Drop>>", self._on_video_drop)
+
+            self.tab_convert.drop_target_register(DND_ALL)
+            self.tab_convert.dnd_bind("<<Drop>>", self._on_video_drop)
+
+            # Hover visual feedback on drop zone
+            self.drop_frame.dnd_bind("<<DropEnter>>", lambda e: self.drop_frame.configure(border_width=3, fg_color=("#F3ECE0", "#262626")))
+            self.drop_frame.dnd_bind("<<DropLeave>>", lambda e: self.drop_frame.configure(border_width=2, fg_color=("#FAF6ED", "#181818")))
+            self.drop_icon_lbl.dnd_bind("<<DropEnter>>", lambda e: self.drop_frame.configure(border_width=3, fg_color=("#F3ECE0", "#262626")))
+            self.drop_icon_lbl.dnd_bind("<<DropLeave>>", lambda e: self.drop_frame.configure(border_width=2, fg_color=("#FAF6ED", "#181818")))
+
+        except Exception as e:
+            print(f"[DragAndDrop] Registration warning: {e}")
+
+    def _parse_drag_data(self, data: str) -> str:
+        """Strips curly braces, extracts clean file path or URL."""
+        if not data:
+            return ""
+        try:
+            items = self.tk.splitlist(data)
+            if items:
+                return items[0].strip()
+        except Exception:
+            pass
+        cleaned = data.strip()
+        if cleaned.startswith("{") and cleaned.endswith("}"):
+            cleaned = cleaned[1:-1].strip()
+        return cleaned
+
+    def _on_url_drop(self, event):
+        """Triggered when URL or text is dropped onto URL input."""
+        raw_data = getattr(event, "data", "")
+        cleaned = self._parse_drag_data(raw_data)
+
+        # Check if dropped item is an internet shortcut file (.url)
+        if os.path.isfile(cleaned) and cleaned.lower().endswith(".url"):
+            try:
+                with open(cleaned, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        if line.strip().startswith("URL="):
+                            cleaned = line.strip().split("URL=", 1)[1].strip()
+                            break
+            except Exception:
+                pass
+
+        if cleaned:
+            self.url_entry.delete(0, tk.END)
+            self.url_entry.insert(0, cleaned)
+            self._log_message(f"🔗 URL dropped: {cleaned}")
+
+    def _on_video_drop(self, event):
+        """Triggered when a media file is dropped onto Convert tab / drop box."""
+        raw_data = getattr(event, "data", "")
+        cleaned = self._parse_drag_data(raw_data)
+        if cleaned and os.path.exists(cleaned):
+            norm = os.path.normpath(cleaned)
+            self._set_convert_source_file(norm, auto_detect_mode=True)
+            self._log_message(f"📁 File dropped: {norm}")
+            # Reset hover border
+            self.drop_frame.configure(border_width=2, fg_color=("#FAF6ED", "#181818"))
+
+    def _set_convert_source_file(self, filepath: str, auto_detect_mode: bool = False):
+        """Populates convert file entry, optionally auto-switching mode for .ogg or video files."""
+        self.convert_file_entry.delete(0, tk.END)
+        self.convert_file_entry.insert(0, filepath)
+
+        if auto_detect_mode:
+            _, ext = os.path.splitext(filepath)
+            ext_lower = ext.lower()
+            if ext_lower == ".ogg" and self.convert_mode_var.get() != "ogg_wav":
+                self.convert_mode_var.set("ogg_wav")
+                self._sync_convert_mode_ui()
+            elif ext_lower in (".mp4", ".mkv", ".webm", ".mov", ".avi", ".flv", ".ts", ".m4v") and self.convert_mode_var.get() != "video_mp4":
+                self.convert_mode_var.set("video_mp4")
+                self._sync_convert_mode_ui()
+
+        self._update_convert_target_label()
+
+    def _on_convert_mode_toggled(self, choice: str):
+        """Handles switching between Video→Editor MP4 and OGG→WAV."""
+        self._sync_convert_mode_ui()
+
+    def _sync_convert_mode_ui(self):
+        """Updates Convert tab labels, placeholders, and button text for the active mode."""
+        is_ogg = self.convert_mode_var.get() == "ogg_wav"
+        self.convert_mode_lbl.configure(text=self.i18n.t("convert_mode_label"))
+        try:
+            self.convert_mode_seg._buttons_dict["video_mp4"].configure(text=self.i18n.t("convert_mode_video"))
+            self.convert_mode_seg._buttons_dict["ogg_wav"].configure(text=self.i18n.t("convert_mode_ogg_wav"))
+        except Exception:
+            pass
+
+        if is_ogg:
+            self.convert_info_lbl.configure(text=self.i18n.t("convert_info_ogg_wav"))
+            self.drop_icon_lbl.configure(text=self.i18n.t("drop_zone_prompt_ogg"))
+            self.file_lbl.configure(text=self.i18n.t("source_audio_ogg"))
+            self.convert_file_entry.configure(placeholder_text=self.i18n.t("convert_placeholder_ogg"))
+            self.browse_file_btn.configure(text=self.i18n.t("btn_choose_ogg"))
+        else:
+            self.convert_info_lbl.configure(text=self.i18n.t("convert_info"))
+            self.drop_icon_lbl.configure(text=self.i18n.t("drop_zone_prompt"))
+            self.file_lbl.configure(text=self.i18n.t("source_video"))
+            self.convert_file_entry.configure(placeholder_text=self.i18n.t("convert_placeholder"))
+            self.browse_file_btn.configure(text=self.i18n.t("btn_choose_video"))
+
+        if not self._is_working:
+            self.convert_btn.configure(
+                text=self.i18n.t("btn_convert_ogg_wav" if is_ogg else "btn_convert")
+            )
+
+        self._update_convert_target_label()
+
+    def _update_convert_target_label(self):
+        """Updates the target output filename preview based on active conversion mode."""
+        is_ogg = self.convert_mode_var.get() == "ogg_wav"
+        curr_file = self.convert_file_entry.get().strip()
+        if curr_file:
+            base, ext = os.path.splitext(curr_file)
+            if is_ogg:
+                target_name = f"{os.path.basename(base)}_converted.wav" if ext.lower() == ".wav" else f"{os.path.basename(base)}.wav"
+            else:
+                target_name = f"{os.path.basename(base)}_editable.mp4"
+            self.convert_target_lbl.configure(text=self.i18n.t("target_desc_filled", path=target_name))
+        else:
+            self.convert_target_lbl.configure(
+                text=self.i18n.t("target_desc_empty_ogg" if is_ogg else "target_desc_empty")
+            )
+
+    # ----------------------------------------------------
+    # Localization & Dynamic Refresh
+    # ----------------------------------------------------
+
+    def _on_language_changed(self, choice: str):
+        """Handles user selecting a different language from dropdown."""
+        lang_map = {"Polski": "pl", "English": "en", "日本語": "ja"}
+        code = lang_map.get(choice, "pl")
+        self.i18n.set_language(code)
+        self.config_manager.set("language", code)
+        self._refresh_localized_texts()
+
+    def _refresh_localized_texts(self):
+        """Updates all UI widget texts to the active locale."""
+        self.title(f"{self.i18n.t('app_title')} — {self.i18n.t('app_subtitle')}")
+        self.title_lbl.configure(text=self.i18n.t("app_title"))
+        self.subtitle_lbl.configure(text=self.i18n.t("app_subtitle"))
+        self.lang_lbl.configure(text=self.i18n.t("language"))
+        self.theme_lbl.configure(text=self.i18n.t("theme"))
+        self.engine_lbl.configure(text=self.i18n.t("engine_status", ver=self.current_ytdlp_ver))
+        self.update_engine_btn.configure(text=self.i18n.t("btn_update_ytdlp"))
+
+        if hasattr(self, "ffmpeg_banner_lbl"):
+            self.ffmpeg_banner_lbl.configure(text=self.i18n.t("ffmpeg_missing_banner"))
+            self.download_ffmpeg_btn.configure(text=self.i18n.t("btn_download_ffmpeg"))
+
+        # Tabs title text
+        # CustomTkinter CTkTabview tab names:
+        try:
+            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[0]].configure(text=self.i18n.t("tab_download"))
+            self.tabview._segmented_button._buttons_dict[self.tabview._name_list[1]].configure(text=self.i18n.t("tab_convert"))
+        except Exception:
+            pass
+
+        # Download tab
+        self.url_lbl.configure(text=self.i18n.t("url_label"))
+        self.url_entry.configure(placeholder_text=self.i18n.t("url_placeholder"))
+        self.paste_btn.configure(text=self.i18n.t("btn_paste"))
+        self.clear_btn.configure(text=self.i18n.t("btn_clear"))
+        self.mode_lbl.configure(text=self.i18n.t("download_type"))
+
+        # Mode segmented button values & texts
+        is_video = self.mode_var.get() == "video"
+        self.mode_seg.configure(values=["video", "audio"])
+        try:
+            self.mode_seg._buttons_dict["video"].configure(text=self.i18n.t("type_video"))
+            self.mode_seg._buttons_dict["audio"].configure(text=self.i18n.t("type_audio"))
+        except Exception:
+            pass
+
+        self._sync_quality_menu()
+        self.dir_lbl.configure(text=self.i18n.t("save_folder"))
+        self.browse_btn.configure(text=self.i18n.t("btn_browse"))
+        self.open_folder_btn.configure(text=self.i18n.t("btn_open_folder"))
+        self.opt_lbl.configure(text=self.i18n.t("options_label"))
+        self.convert_editor_check.configure(text=self.i18n.t("chk_convert_editor"))
+        self.convert_hint_lbl.configure(text=self.i18n.t("convert_hint"))
+
+        if not self._is_working:
+            self.action_btn.configure(text=self.i18n.t("btn_download"))
+            self.status_lbl.configure(text=self.i18n.t("status_ready"))
+
+        # Convert tab
+        self.out_lbl.configure(text=self.i18n.t("output_target"))
+        self._sync_convert_mode_ui()
+
+        # Bottom
+        self.open_result_btn.configure(text=self.i18n.t("btn_open_file"))
+        self.open_result_folder_btn.configure(text=self.i18n.t("btn_show_in_folder"))
+        self.log_toggle_btn.configure(text=self.i18n.t("btn_hide_log" if self._log_visible else "btn_show_log"))
+        self.copy_log_btn.configure(text=self.i18n.t("btn_copy_log"))
+
+    # ----------------------------------------------------
+    # Event Handlers & Helper Methods
+    # ----------------------------------------------------
+
+    def _paste_clipboard(self):
+        """Pastes URL from Windows clipboard."""
+        try:
+            clipboard_text = self.clipboard_get().strip()
+            if clipboard_text:
+                self.url_entry.delete(0, tk.END)
+                self.url_entry.insert(0, clipboard_text)
+        except Exception:
+            pass
+
+    def _browse_directory(self):
+        """Opens folder picker and remembers chosen path."""
+        current_dir = self.config_manager.get("download_dir")
+        chosen = filedialog.askdirectory(
+            initialdir=current_dir,
+            title=self.i18n.t("save_folder"),
+        )
+        if chosen:
+            chosen_normalized = os.path.normpath(chosen)
+            self.config_manager.set("download_dir", chosen_normalized)
+            self.dir_entry.configure(state="normal")
+            self.dir_entry.delete(0, tk.END)
+            self.dir_entry.insert(0, chosen_normalized)
+            self.dir_entry.configure(state="readonly")
+            self._log_message(f"Save folder changed to: {chosen_normalized}")
+
+    def _open_current_directory(self):
+        """Opens current download directory in Windows Explorer."""
+        target_dir = self.config_manager.get("download_dir")
+        if os.path.exists(target_dir):
+            os.startfile(target_dir)
+        else:
+            messagebox.showwarning(
+                self.i18n.t("dialog_folder_not_found_title"),
+                self.i18n.t("dialog_folder_not_found_msg", path=target_dir)
+            )
+
+    def _browse_convert_file(self):
+        """Opens file picker for standalone conversion."""
+        is_ogg = self.convert_mode_var.get() == "ogg_wav"
+        if is_ogg:
+            title = self.i18n.t("source_audio_ogg")
+            filetypes = [
+                ("OGG Audio", "*.ogg"),
+                ("Audio Files", "*.ogg *.opus *.mp3 *.flac *.m4a *.wav"),
+                ("All Files", "*.*"),
+            ]
+        else:
+            title = self.i18n.t("source_video")
+            filetypes = [
+                ("Video Files", "*.mp4 *.mkv *.webm *.mov *.avi *.flv *.ts *.m4v"),
+                ("OGG Audio", "*.ogg"),
+                ("All Files", "*.*"),
+            ]
+
+        chosen = filedialog.askopenfilename(title=title, filetypes=filetypes)
+        if chosen:
+            norm = os.path.normpath(chosen)
+            self._set_convert_source_file(norm, auto_detect_mode=True)
+
+    def _on_mode_toggled(self, choice: str):
+        """Switches between Video and Audio modes."""
+        is_video = choice == "video"
+        self.config_manager.set("media_type", "video" if is_video else "audio")
+        self._sync_quality_menu()
+        if not is_video:
+            self.convert_editor_check.configure(state="disabled")
+        else:
+            self.convert_editor_check.configure(state="normal")
+
+    def _sync_quality_menu(self):
+        """Updates quality menu items depending on Video or Audio mode."""
+        is_video = self.mode_var.get() == "video"
+        if is_video:
+            self.quality_label.configure(text=self.i18n.t("quality_label_video"))
+            best_text = self.i18n.t("opt_best")
+            self.quality_menu.configure(values=[best_text, "1080p", "720p", "480p"])
+            saved_q = self.config_manager.get("video_quality", "best")
+            label_map = {"best": best_text, "1080p": "1080p", "720p": "720p", "480p": "480p"}
+            self.quality_menu.set(label_map.get(saved_q, best_text))
+        else:
+            self.quality_label.configure(text=self.i18n.t("quality_label_audio"))
+            self.quality_menu.configure(values=["MP3 (192k)", "M4A (AAC)", "WAV", "FLAC"])
+            saved_a = self.config_manager.get("audio_format", "mp3")
+            label_map = {"mp3": "MP3 (192k)", "m4a": "M4A (AAC)", "wav": "WAV", "flac": "FLAC"}
+            self.quality_menu.set(label_map.get(saved_a, "MP3 (192k)"))
+
+    def _on_quality_changed(self, choice: str):
+        """Stores quality / format preferences."""
+        is_video = self.mode_var.get() == "video"
+        if is_video:
+            val = "best" if choice == self.i18n.t("opt_best") or "Best" in choice else choice
+            self.config_manager.set("video_quality", val)
+        else:
+            val = choice.split()[0].lower()
+            self.config_manager.set("audio_format", val)
+
+    def _on_convert_editor_toggled(self):
+        """Saves editor conversion preference."""
+        val = self.convert_editor_var.get()
+        self.config_manager.set("convert_for_editor", val)
+
+    def _on_theme_changed(self, choice: str):
+        """Applies and saves theme preference."""
+        ctk.set_appearance_mode(choice)
+        self.config_manager.set("theme", choice)
+
+    def _toggle_log_view(self):
+        """Expands or collapses log viewer."""
+        if self._log_visible:
+            self.log_textbox.pack_forget()
+            self.copy_log_btn.pack_forget()
+            self.log_toggle_btn.configure(text=self.i18n.t("btn_show_log"))
+            self._log_visible = False
+        else:
+            self.copy_log_btn.pack(side="right")
+            self.log_textbox.pack(fill="x", pady=(2, 0))
+            self.log_toggle_btn.configure(text=self.i18n.t("btn_hide_log"))
+            self._log_visible = True
+
+    def _copy_log(self):
+        """Copies log textbox content to clipboard."""
+        text = self.log_textbox.get("1.0", tk.END).strip()
+        if text:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self._log_message(self.i18n.t("log_copied"))
+
+    def _log_message(self, message: str):
+        """Appends message to log console."""
+        self.log_textbox.insert(tk.END, f"{message}\n")
+        self.log_textbox.see(tk.END)
+
+    def _toggle_download_action(self):
+        """Starts or cancels download task."""
+        if self._is_working:
+            self.downloader.cancel()
+            self.action_btn.configure(text=self.i18n.t("btn_stopping"), state="disabled")
+            return
+
+        url = self.url_entry.get().strip()
+        if not url:
+            messagebox.showwarning(
+                self.i18n.t("dialog_missing_url_title"),
+                self.i18n.t("dialog_missing_url_msg"),
+            )
+            return
+
+        download_dir = self.config_manager.get("download_dir")
+        is_video = self.mode_var.get() == "video"
+        media_type = "video" if is_video else "audio"
+        video_quality = self.config_manager.get("video_quality", "best")
+        audio_format = self.config_manager.get("audio_format", "mp3")
+        convert_for_editor = self.convert_editor_var.get() if is_video else False
+
+        self._set_working_state(True, self.i18n.t("btn_cancel_download"))
+        self.complete_actions_frame.pack_forget()
+        self.progress_bar.set(0.0)
+        self.status_lbl.configure(text=self.i18n.t("status_starting_dl"))
+        self.stats_lbl.configure(text="")
+
+        self.downloader.start_download_async(
+            url=url,
+            download_dir=download_dir,
+            media_type=media_type,
+            video_quality=video_quality,
+            audio_format=audio_format,
+            convert_for_editor=convert_for_editor,
+        )
+
+    def _start_standalone_convert(self):
+        """Starts standalone video or OGG-to-WAV conversion."""
+        if self._is_working:
+            self.downloader.cancel()
+            self.convert_btn.configure(text=self.i18n.t("btn_stopping"), state="disabled")
+            return
+
+        input_path = self.convert_file_entry.get().strip()
+        if not input_path or not os.path.exists(input_path):
+            messagebox.showwarning(
+                self.i18n.t("dialog_missing_file_title"),
+                self.i18n.t("dialog_missing_file_msg"),
+            )
+            return
+
+        mode = self.convert_mode_var.get()
+        self._set_working_state(True, self.i18n.t("btn_cancel_convert"))
+        self.complete_actions_frame.pack_forget()
+        self.progress_bar.set(0.0)
+        status_key = "status_convert_starting_ogg" if mode == "ogg_wav" else "status_convert_starting"
+        self.status_lbl.configure(text=self.i18n.t(status_key))
+        self.stats_lbl.configure(text="")
+
+        self.downloader.start_convert_async(input_path, mode=mode)
+
+    def _set_working_state(self, working: bool, cancel_text: str = ""):
+        """Toggles controls between working and idle states."""
+        self._is_working = working
+        if working:
+            self.action_btn.configure(
+                text=cancel_text or self.i18n.t("btn_cancel_download"),
+                fg_color="#c92a2a",
+                hover_color="#a61e1e",
+                state="normal",
+            )
+            self.convert_btn.configure(
+                text=cancel_text or self.i18n.t("btn_cancel_convert"),
+                fg_color="#c92a2a",
+                hover_color="#a61e1e",
+                state="normal",
+            )
+        else:
+            self.action_btn.configure(
+                text=self.i18n.t("btn_download"),
+                fg_color=("#E89A24", "#F97316"),
+                hover_color=("#D48714", "#EA580C"),
+                state="normal",
+            )
+            convert_btn_key = "btn_convert_ogg_wav" if self.convert_mode_var.get() == "ogg_wav" else "btn_convert"
+            self.convert_btn.configure(
+                text=self.i18n.t(convert_btn_key),
+                fg_color=("#E89A24", "#F97316"),
+                hover_color=("#D48714", "#EA580C"),
+                state="normal",
+            )
+
+    # ----------------------------------------------------
+    # Downloader Callbacks (Thread-Safe via root.after)
+    # ----------------------------------------------------
+
+    def _on_progress(self, percent: float, status_text: str, speed_text: str, eta_text: str):
+        def _update():
+            self.progress_bar.set(percent / 100.0)
+            if status_text:
+                self.status_lbl.configure(text=status_text)
+            stats = []
+            if speed_text:
+                stats.append(speed_text)
+            if eta_text:
+                stats.append(eta_text)
+            self.stats_lbl.configure(text=" | ".join(stats))
+        self.after(0, _update)
+
+    def _on_log(self, message: str):
+        self.after(0, lambda: self._log_message(message))
+
+    def _on_complete(self, success: bool, filepath: Optional[str], summary: str):
+        def _update():
+            self._set_working_state(False)
+            if success and filepath:
+                self._last_result_file = filepath
+                self.status_lbl.configure(text=f"✅ {summary}")
+                self.progress_bar.set(1.0)
+                self.complete_actions_frame.pack(fill="x", pady=(0, 8))
+            else:
+                self.status_lbl.configure(text=f"❌ {summary}")
+                self.complete_actions_frame.pack_forget()
+        self.after(0, _update)
+
+    def _open_result_file(self):
+        """Launches the created/downloaded file in the default player."""
+        if self._last_result_file and os.path.exists(self._last_result_file):
+            os.startfile(self._last_result_file)
+        else:
+            messagebox.showwarning(
+                self.i18n.t("dialog_file_not_found_title"),
+                self.i18n.t("dialog_file_not_found_msg")
+            )
+
+    def _open_result_folder(self):
+        """Highlights the downloaded file in Windows Explorer."""
+        if self._last_result_file and os.path.exists(self._last_result_file):
+            subprocess.run(["explorer", "/select,", os.path.normpath(self._last_result_file)])
+        else:
+            self._open_current_directory()
+
+    def _start_ytdlp_update(self):
+        """Starts background check and update of yt-dlp binary."""
+        if self._is_working:
+            return
+
+        self.update_engine_btn.configure(state="disabled", text=self.i18n.t("btn_stopping"))
+        self.status_lbl.configure(text=self.i18n.t("updating_ytdlp"))
+        self.progress_bar.set(0.1)
+
+        def _on_progress(pct, msg):
+            self.after(0, lambda: (self.progress_bar.set(pct / 100.0), self.status_lbl.configure(text=msg)))
+
+        def _on_complete(success, info):
+            def _done():
+                self.update_engine_btn.configure(state="normal", text=self.i18n.t("btn_update_ytdlp"))
+                if success:
+                    self.current_ytdlp_ver = DependencyManager.get_current_ytdlp_version()
+                    self.engine_lbl.configure(text=self.i18n.t("engine_status", ver=self.current_ytdlp_ver))
+                    self.status_lbl.configure(text=f"✅ {self.i18n.t('ytdlp_updated', ver=info)}")
+                    self.progress_bar.set(1.0)
+                    self._log_message(f"✅ {self.i18n.t('ytdlp_updated', ver=info)}")
+                else:
+                    self.status_lbl.configure(text=f"❌ {self.i18n.t('ytdlp_failed', err=info)}")
+                    self._log_message(f"❌ {self.i18n.t('ytdlp_failed', err=info)}")
+            self.after(0, _done)
+
+        DependencyManager.update_ytdlp_async(on_progress=_on_progress, on_complete=_on_complete)
+
+    def _start_ffmpeg_download(self):
+        """Downloads portable FFmpeg into AppData bin."""
+        if hasattr(self, "download_ffmpeg_btn"):
+            self.download_ffmpeg_btn.configure(state="disabled")
+        self.status_lbl.configure(text=self.i18n.t("downloading_ffmpeg"))
+        self.progress_bar.set(0.1)
+
+        def _on_progress(pct, msg):
+            self.after(0, lambda: (self.progress_bar.set(pct / 100.0), self.status_lbl.configure(text=msg)))
+
+        def _on_complete(success, info):
+            def _done():
+                if success:
+                    self.status_lbl.configure(text=f"✅ {self.i18n.t('ffmpeg_installed')}")
+                    self.progress_bar.set(1.0)
+                    self._log_message(f"✅ {self.i18n.t('ffmpeg_installed')} ({info})")
+                    if hasattr(self, "ffmpeg_banner"):
+                        self.ffmpeg_banner.grid_forget()
+                else:
+                    self.status_lbl.configure(text=f"❌ {self.i18n.t('ffmpeg_failed', err=info)}")
+                    self._log_message(f"❌ {self.i18n.t('ffmpeg_failed', err=info)}")
+                    if hasattr(self, "download_ffmpeg_btn"):
+                        self.download_ffmpeg_btn.configure(state="normal")
+            self.after(0, _done)
+
+        DependencyManager.download_ffmpeg_async(on_progress=_on_progress, on_complete=_on_complete)
+
+
+def main():
+    app = App()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()
