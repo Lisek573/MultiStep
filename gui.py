@@ -309,7 +309,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._tab_buttons: Dict[str, ctk.CTkButton] = {}
         self._drag_tab_key: Optional[str] = None
         self._drag_start_x: int = 0
+        self._drag_origin_btn_x: int = 4
         self._drag_moved: bool = False
+        self._tab_btn_w: int = 142
+        self._tab_slot_xs: List[int] = [4, 150, 296]
 
         self.main_card = ctk.CTkFrame(
             self,
@@ -322,17 +325,21 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.main_card.grid_columnconfigure(0, weight=1)
         self.main_card.grid_rowconfigure(1, weight=1)
 
-        # Row 0: Centered drag-to-reorder .seg tab bar
+        # Row 0: Centered fixed-size .seg tab bar (place() prevents any layout spasm during drag)
         tab_header = ctk.CTkFrame(self.main_card, fg_color="transparent")
         tab_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
         tab_header.grid_columnconfigure(0, weight=1)
 
         self.tab_bar_track = ctk.CTkFrame(
             tab_header,
+            width=442,
+            height=40,
             corner_radius=10,
             fg_color=("#F1E2CF", "#2B2822"),
         )
         self.tab_bar_track.grid(row=0, column=0)
+        self.tab_bar_track.pack_propagate(False)
+        self.tab_bar_track.grid_propagate(False)
 
         # Row 1: Stacked tab frames — all gridded at (0,0) simultaneously so tkraise() causes zero layout jump
         self.tab_stack = ctk.CTkFrame(self.main_card, fg_color="transparent")
@@ -359,13 +366,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._select_tab(self._active_tab)
 
     def _init_tab_bar(self):
-        """Creates draggable segmented tab buttons once and packs them in self._tab_order."""
+        """Creates draggable segmented tab buttons once and places them in self._tab_order."""
         self._tab_buttons.clear()
         for key in self._tab_order:
             btn = ctk.CTkButton(
                 self.tab_bar_track,
                 text=self.i18n.t(self._tab_key_to_i18n[key]),
-                width=142,
+                width=self._tab_btn_w,
                 height=32,
                 corner_radius=8,
                 font=ctk.CTkFont(size=13, weight="bold"),
@@ -374,7 +381,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self._tab_buttons[key] = btn
             self._bind_tab_drag(btn, key)
 
-        self._pack_tab_buttons()
+        self._place_tab_buttons()
         self._style_tab_buttons()
 
     def _bind_tab_drag(self, btn: ctk.CTkButton, key: str):
@@ -389,14 +396,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             w.bind("<B1-Motion>", self._on_tab_drag_motion, add="+")
             w.bind("<ButtonRelease-1>", self._on_tab_drag_end, add="+")
 
-    def _pack_tab_buttons(self):
-        """Repacks existing tab buttons in self._tab_order without destroying widgets."""
-        for btn in self._tab_buttons.values():
-            btn.pack_forget()
+    def _place_tab_buttons(self, skip_key: Optional[str] = None):
+        """Positions tab buttons with place() — zero geometry propagation, zero flicker."""
         for idx, key in enumerate(self._tab_order):
-            pad_l = 4 if idx == 0 else 2
-            pad_r = 4 if idx == len(self._tab_order) - 1 else 2
-            self._tab_buttons[key].pack(side="left", padx=(pad_l, pad_r), pady=4)
+            if key == skip_key:
+                continue
+            self._tab_buttons[key].place(x=self._tab_slot_xs[idx], y=4)
 
     def _on_tab_click(self, key: str):
         """Switches tab on normal click (ignored right after a drag reorder)."""
@@ -407,35 +412,49 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _on_tab_drag_start(self, event, key: str):
         self._drag_tab_key = key
         self._drag_start_x = event.x_root
+        self._drag_origin_btn_x = self._tab_slot_xs[self._tab_order.index(key)]
         self._drag_moved = False
 
     def _on_tab_drag_motion(self, event):
         if self._drag_tab_key is None:
             return
-        if not self._drag_moved and abs(event.x_root - self._drag_start_x) < 12:
+        try:
+            scale = max(0.5, float(self.tab_bar_track._get_widget_scaling()))
+        except Exception:
+            scale = 1.0
+        dx = (event.x_root - self._drag_start_x) / scale
+        if not self._drag_moved and abs(dx) < 10:
             return
 
+        dragged_btn = self._tab_buttons[self._drag_tab_key]
         if not self._drag_moved:
             self._drag_moved = True
             self._select_tab(self._drag_tab_key)
+            dragged_btn.lift()
             try:
                 self.tab_bar_track.configure(cursor="sb_h_double_arrow")
             except Exception:
                 pass
 
-        # Compute target slot index from pointer X relative to tab_bar_track
-        track_x = self.tab_bar_track.winfo_rootx()
-        track_w = max(1, self.tab_bar_track.winfo_width())
-        n = len(self._tab_order)
-        rel = (event.x_root - track_x) / track_w
-        target_idx = max(0, min(n - 1, int(rel * n)))
-        cur_idx = self._tab_order.index(self._drag_tab_key)
+        # Smoothly slide the dragged tab inside the fixed track
+        new_x = max(self._tab_slot_xs[0], min(self._tab_slot_xs[-1], self._drag_origin_btn_x + dx))
+        dragged_btn.place(x=new_x, y=4)
 
+        # Swap slots only when dragged tab center crosses a slot midpoint
+        center_x = new_x + (self._tab_btn_w / 2.0)
+        if center_x < 148:
+            target_idx = 0
+        elif center_x < 294:
+            target_idx = 1
+        else:
+            target_idx = 2
+
+        cur_idx = self._tab_order.index(self._drag_tab_key)
         if target_idx != cur_idx:
             self._tab_order.pop(cur_idx)
             self._tab_order.insert(target_idx, self._drag_tab_key)
-            self._pack_tab_buttons()
-            self._style_tab_buttons()
+            self._place_tab_buttons(skip_key=self._drag_tab_key)
+            dragged_btn.lift()
 
     def _on_tab_drag_end(self, _event):
         if self._drag_tab_key is None:
@@ -447,6 +466,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         except Exception:
             pass
         if moved:
+            self._place_tab_buttons()
             self.config_manager.set("tab_order", list(self._tab_order))
             # Clear flag on next tick so CTkButton's release command doesn't double-trigger
             self.after(20, lambda: setattr(self, "_drag_moved", False))
