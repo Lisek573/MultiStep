@@ -12,9 +12,9 @@
 ## Tools Included
 
 ### BPM Analyzer
-- Batch-scan `mp3`, `mp4`, `ogg`, `wav`, and `flac` files or entire folders via drag and drop.
-- Detects single and multi-BPM tempo changes, 1st-beat timing, and suggested StepMania `#OFFSET`.
-- Includes **Half / Normal / Double** tempo scaling, a 0-based Measure/Beat timeline with click-to-copy BPM values, and one-click **Copy Offset** / **Copy #BPMS** export.
+- Drop `mp3`, `mp4`, `ogg`, `wav`, or `flac` files (or whole folders) to scan them all at once.
+- Finds single-BPM and multi-BPM songs and gives you a starting StepMania `#OFFSET`.
+- Switch between **Half**, **Normal**, and **Double** BPM, click any row in the timeline to copy its BPM, or copy the `#OFFSET` value and `#BPMS` tag straight into your simfile.
 
 ### Local Converter
 - **Video → Editor MP4**: transcodes local video into editing-ready MP4 (`libx264 -crf 23`, `aac 192k`).
