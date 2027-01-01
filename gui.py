@@ -2302,12 +2302,20 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if not res or res.error:
             return
 
+        if hasattr(self, "_sync_win") and self._sync_win is not None and self._sync_win.winfo_exists():
+            try:
+                self._sync_win.destroy()
+            except Exception:
+                pass
+
         win = ctk.CTkToplevel(self)
+        self._sync_win = win
         win.title(f"{self.i18n.t('sync_popup_title')} — {res.title}")
         win.geometry("680x605")
         win.minsize(680, 595)
         win.transient(self)
-        win.grab_set()
+        win.lift()
+        win.focus_force()
         win.bind("<Escape>", lambda _e: win.destroy())
 
         body = ctk.CTkFrame(win, fg_color="transparent")
@@ -2424,7 +2432,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         win.geometry("620x500")
         win.minsize(480, 380)
         win.transient(self)
-        win.grab_set()
+        win.lift()
+        win.focus_force()
         win.bind("<Escape>", lambda _e: win.destroy())
 
         body = ctk.CTkFrame(win, fg_color="transparent")

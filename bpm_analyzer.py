@@ -411,16 +411,81 @@ def snap_near_half_bpm(bpm: float, tolerance: float = HALF_INT_SNAP_TOLERANCE) -
     return round(bpm, 2)
 
 
-def _phase_grid_score(onset_slice: np.ndarray, cand_bpm: float, n_bins: Optional[int] = None) -> float:
+def compute_fine_onset_envelope(samples: np.ndarray) -> Tuple[np.ndarray, float]:
+    """
+    Computes a high-resolution (~2 ms hop, ~501 FPS) band-limited spectral flux
+    onset envelope for sub-0.02 BPM tempo refinement and sharp beat-grid locking.
+    """
+    hop_fine = 44   # ~1.995 ms at 22050 Hz
+    fft_fine = 256  # ~11.6 ms window
+    fps_fine = float(SAMPLE_RATE) / float(hop_fine)
+    n_samples = len(samples)
+    if n_samples < fft_fine + hop_fine:
+        return np.zeros(1, dtype=np.float32), fps_fine
+
+    n_frames = 1 + (n_samples - fft_fine) // hop_fine
+    stride = samples.strides[0]
+    frames = np.lib.stride_tricks.as_strided(
+        samples,
+        shape=(n_frames, fft_fine),
+        strides=(hop_fine * stride, stride),
+    )
+    window = np.hanning(fft_fine).astype(np.float32)
+
+    # Chunked FFT to keep memory footprint tiny
+    chunk_size = 8192
+    flux_parts: List[np.ndarray] = []
+    prev_log: Optional[np.ndarray] = None
+    for start in range(0, n_frames, chunk_size):
+        end = min(start + chunk_size, n_frames)
+        mag = np.abs(np.fft.rfft(frames[start:end] * window, axis=1))[:, 1:70].astype(np.float32)
+        log_mag = np.log1p(12.0 * mag)
+        if prev_log is None:
+            first_diff = np.zeros((1, log_mag.shape[1]), dtype=np.float32)
+            inner_diff = np.maximum(0.0, log_mag[1:] - log_mag[:-1])
+            diff = np.vstack([first_diff, inner_diff])
+        else:
+            join_diff = np.maximum(0.0, log_mag[0:1] - prev_log)
+            inner_diff = np.maximum(0.0, log_mag[1:] - log_mag[:-1])
+            diff = np.vstack([join_diff, inner_diff])
+        prev_log = log_mag[-1:]
+        # Emphasize kick/snare/body bins
+        bass = np.mean(diff[:, 0:6], axis=1)
+        mid = np.mean(diff[:, 6:36], axis=1)
+        high = np.mean(diff[:, 36:], axis=1)
+        flux_parts.append((0.50 * bass + 0.35 * mid + 0.15 * high).astype(np.float32))
+
+    flux = np.concatenate(flux_parts)
+    # Adaptive mean subtraction (~0.20s window = 101 frames)
+    k = min(101, len(flux))
+    if k > 1:
+        kernel = np.ones(k, dtype=np.float32) / k
+        local_mean = np.convolve(flux, kernel, mode="same")
+        onset_fine = np.maximum(0.0, flux - 0.85 * local_mean)
+    else:
+        onset_fine = np.maximum(0.0, flux)
+
+    p99 = float(np.percentile(onset_fine, 99.5)) if len(onset_fine) > 0 else 1.0
+    if p99 > 1e-8:
+        onset_fine = np.clip(onset_fine / p99, 0.0, 2.0)
+    return onset_fine.astype(np.float32), fps_fine
+
+
+def _phase_grid_score(
+    onset_slice: np.ndarray,
+    cand_bpm: float,
+    n_bins: Optional[int] = None,
+    fps: float = FPS,
+) -> float:
     """Evaluates how sharply onsets lock to a steady beat grid at cand_bpm."""
     n = len(onset_slice)
     if n < 8 or cand_bpm <= 0:
         return 0.0
-    period = (60.0 * FPS) / cand_bpm
+    period = (60.0 * fps) / cand_bpm
     if period < 2.0:
         return 0.0
     if n_bins is None:
-        n_bins = max(12, min(128, int(round(period * 2.0))))
+        n_bins = max(16, min(256, int(round(period * 2.0))))
     t_frames = np.arange(n, dtype=np.float64)
     pos = ((t_frames % period) / period) * n_bins
     bin0 = np.floor(pos).astype(np.int32) % n_bins
@@ -437,16 +502,17 @@ def _refine_segment_bpm(
     onset_slice: np.ndarray,
     approx_bpm: float,
     search_radius: float = 3.5,
+    fps: float = FPS,
 ) -> Tuple[float, float]:
     """
     Refines BPM inside a steady segment using high-resolution comb / phase-locked
     beat-grid alignment. Returns (refined_bpm, confidence).
     """
     n = len(onset_slice)
-    if n < int(1.2 * FPS):
+    if n < int(1.2 * fps):
         return snap_near_half_bpm(approx_bpm), 0.5
 
-    # Coarse-to-fine grid search around approx_bpm (supports up to 600 BPM for speedcore/ramps)
+    # Coarse-to-fine grid search around approx_bpm (supports up to 600 BPM)
     lo = max(55.0, approx_bpm - search_radius)
     hi = min(600.0, approx_bpm + search_radius)
 
@@ -455,29 +521,30 @@ def _refine_segment_bpm(
 
     # Keep bin count fixed across the search so small tempo steps don't cause
     # discrete bin-count jumps in the phase histogram score.
-    ref_period = (60.0 * FPS) / max(55.0, min(600.0, approx_bpm))
-    n_bins = max(12, min(128, int(round(ref_period * 2.0))))
+    ref_period = (60.0 * fps) / max(55.0, min(600.0, approx_bpm))
+    n_bins = max(16, min(256, int(round(ref_period * 2.0))))
 
     for cand in np.arange(lo, hi + 0.05, 0.1):
-        sc = _phase_grid_score(onset_slice, float(cand), n_bins=n_bins)
+        sc = _phase_grid_score(onset_slice, float(cand), n_bins=n_bins, fps=fps)
         if sc > best_score:
             best_score = sc
             best_bpm = float(cand)
 
     # Step 2: 0.01 BPM fine refinement around best_bpm
-    fine_lo = max(55.0, best_bpm - 0.25)
-    fine_hi = min(600.0, best_bpm + 0.25)
+    fine_lo = max(55.0, best_bpm - 0.30)
+    fine_hi = min(600.0, best_bpm + 0.30)
     for cand in np.arange(fine_lo, fine_hi + 0.005, 0.01):
-        sc = _phase_grid_score(onset_slice, float(cand), n_bins=n_bins)
+        sc = _phase_grid_score(onset_slice, float(cand), n_bins=n_bins, fps=fps)
         if sc > best_score:
             best_score = sc
             best_bpm = float(cand)
 
     refined_bpm = round(best_bpm, 2)
-    snapped_bpm = snap_near_half_bpm(refined_bpm)
+    # Test nearest integer / .50 within ±0.12 BPM if audio grid agrees very closely (>= 94%)
+    snapped_bpm = snap_near_half_bpm(refined_bpm, tolerance=0.12)
     if snapped_bpm != refined_bpm:
-        snapped_score = _phase_grid_score(onset_slice, snapped_bpm, n_bins=n_bins)
-        if snapped_score >= best_score * HALF_INT_SNAP_MIN_SCORE_RATIO:
+        snapped_score = _phase_grid_score(onset_slice, snapped_bpm, n_bins=n_bins, fps=fps)
+        if snapped_score >= best_score * 0.94:
             refined_bpm = snapped_bpm
             best_score = max(best_score, snapped_score)
 
@@ -633,49 +700,90 @@ def detect_bpm_segments(
     onset: np.ndarray,
     rms_env: np.ndarray,
     duration_sec: float,
+    onset_fine: Optional[np.ndarray] = None,
+    fps_fine: float = FPS,
 ) -> List[BpmSegment]:
     """
-    Detects steady BPM, discrete multi-BPM changes, or continuous accelerando ramps
-    using a wide-range sliding-window tempogram, Viterbi dynamic programming,
-    exact boundary snapping, and low-confidence ramp tracking.
+    Detects steady BPM, discrete multi-BPM changes, or continuous accelerando ramps.
+    First checks if a single constant BPM locks cleanly across the entire song so
+    simple single-BPM tracks are never over-split by intros, fills, or breakdowns.
     """
     n_frames = len(onset)
     if n_frames < int(2.0 * FPS):
         return [BpmSegment(0.0, duration_sec, 120.0, 0.0)]
 
+    ref_onset = onset_fine if onset_fine is not None and len(onset_fine) > 0 else onset
+    ref_fps = fps_fine if onset_fine is not None and len(onset_fine) > 0 else FPS
+
     # Candidate BPM grid: 60 to 320 BPM at 0.5 BPM resolution (521 states)
     bpm_grid = np.arange(60.0, 320.5, 0.5, dtype=np.float32)
     n_states = len(bpm_grid)
 
-    win_sec = 3.2
+    win_sec = 4.0
     step_sec = 0.25
     win_frames = int(round(win_sec * FPS))
     step_frames = max(1, int(round(step_sec * FPS)))
 
     centers: List[float] = []
     score_matrix: List[np.ndarray] = []
+    active_mask: List[bool] = []
+    active_rms = float(np.percentile(rms_env, 90)) if len(rms_env) > 0 else 0.0
 
     if n_frames <= win_frames:
         centers.append(duration_sec * 0.5)
         score_matrix.append(_window_tempo_scores(onset, bpm_grid))
+        active_mask.append(True)
     else:
         pos = 0
         while pos + win_frames <= n_frames:
             sl = onset[pos : pos + win_frames]
             centers.append((pos + win_frames * 0.5) / FPS)
             score_matrix.append(_window_tempo_scores(sl, bpm_grid))
+            w_rms = float(np.mean(rms_env[pos : pos + win_frames])) if len(rms_env) > 0 else 1.0
+            active_mask.append(w_rms >= 0.12 * active_rms)
             pos += step_frames
         if pos < n_frames - step_frames:
             sl = onset[max(0, n_frames - win_frames) : n_frames]
             centers.append((n_frames - len(sl) * 0.5) / FPS)
             score_matrix.append(_window_tempo_scores(sl, bpm_grid))
+            w_rms = float(np.mean(rms_env[max(0, n_frames - win_frames) : n_frames])) if len(rms_env) > 0 else 1.0
+            active_mask.append(w_rms >= 0.12 * active_rms)
 
     obs = np.vstack(score_matrix)  # shape: (T, n_states)
     n_steps = obs.shape[0]
 
-    # Viterbi decoding with change-point penalty tuned for 0.25s steps
-    change_penalty = 4.2
-    small_drift_penalty = 0.18
+    # --- Global Single-BPM Stability Check ---
+    # If one steady BPM (or its 2x/0.5x octave) scores strongly across >=82% of active windows
+    # AND locks tightly to the whole track's fine onset grid, return 1 clean segment!
+    act_indices = [i for i, a in enumerate(active_mask) if a]
+    if len(act_indices) >= 4:
+        mean_scores = np.mean(obs[act_indices], axis=0)
+        global_idx = int(np.argmax(mean_scores))
+        global_approx = float(bpm_grid[global_idx])
+        # Check how many active windows have high score near global_approx (or 2x / 0.5x)
+        agree_count = 0
+        for i in act_indices:
+            win_sc = obs[i]
+            matched = False
+            for mult in (1.0, 0.5, 2.0):
+                cand = global_approx * mult
+                if 60.0 <= cand <= 320.0:
+                    lo_i = max(0, int(round((cand - 1.5 - 60.0) * 2.0)))
+                    hi_i = min(n_states - 1, int(round((cand + 1.5 - 60.0) * 2.0)))
+                    if float(np.max(win_sc[lo_i : hi_i + 1])) >= 0.72:
+                        matched = True
+                        break
+            if matched:
+                agree_count += 1
+        agree_ratio = agree_count / float(len(act_indices))
+        if agree_ratio >= 0.82:
+            exact_bpm, conf = _refine_segment_bpm(ref_onset, global_approx, search_radius=3.0, fps=ref_fps)
+            if conf >= 0.55:
+                return [BpmSegment(start_sec=0.0, end_sec=round(duration_sec, 3), bpm=exact_bpm, confidence=conf)]
+
+    # Viterbi decoding with change-point penalty tuned for 0.25s steps (4 steps/sec)
+    change_penalty = 6.2
+    small_drift_penalty = 0.22
 
     dp = np.zeros((n_steps, n_states), dtype=np.float32)
     backptr = np.zeros((n_steps, n_states), dtype=np.int32)
@@ -782,16 +890,17 @@ def detect_bpm_segments(
             else:
                 break
 
-    # Refine each segment's exact BPM over its clean interior (trimming boundary bleed)
+    # Refine each segment's exact BPM over its clean interior using 2ms fine onset envelope
     refined: List[BpmSegment] = []
+    n_ref = len(ref_onset)
     for idx, (s_sec, e_sec, approx_b) in enumerate(cleaned):
         dur = e_sec - s_sec
-        trim = min(0.35, dur * 0.1) if dur > 2.5 else 0.0
+        trim = min(0.45, dur * 0.12) if dur > 2.5 else 0.0
         t0 = s_sec + (trim if idx > 0 else 0.0)
         t1 = e_sec - (trim if idx < len(cleaned) - 1 else 0.0)
-        i0 = max(0, int(round(t0 * FPS)))
-        i1 = min(n_frames, int(round(t1 * FPS)))
-        exact_bpm, conf = _refine_segment_bpm(onset[i0:i1], approx_b)
+        i0 = max(0, int(round(t0 * ref_fps)))
+        i1 = min(n_ref, int(round(t1 * ref_fps)))
+        exact_bpm, conf = _refine_segment_bpm(ref_onset[i0:i1], approx_b, fps=ref_fps)
         refined.append(BpmSegment(start_sec=round(s_sec, 3), end_sec=round(e_sec, 3), bpm=exact_bpm, confidence=conf))
 
     # Merge adjacent segments whose refined BPMs are within ±0.8 BPM,
@@ -807,18 +916,16 @@ def detect_bpm_segments(
             if octave_up or octave_down:
                 slow_seg = prev if octave_up else seg
                 fast_bpm = seg.bpm if octave_up else prev.bpm
-                si0 = max(0, int(round(slow_seg.start_sec * FPS)))
-                si1 = min(n_frames, int(round(slow_seg.end_sec * FPS)))
-                sc_slow = _phase_grid_score(onset[si0:si1], slow_seg.bpm)
-                sc_fast = _phase_grid_score(onset[si0:si1], fast_bpm)
-                # Only merge if the faster tempo genuinely fits the slower-labeled slice too;
-                # otherwise preserve the genuine half-time / double-time tempo change!
+                si0 = max(0, int(round(slow_seg.start_sec * ref_fps)))
+                si1 = min(n_ref, int(round(slow_seg.end_sec * ref_fps)))
+                sc_slow = _phase_grid_score(ref_onset[si0:si1], slow_seg.bpm, fps=ref_fps)
+                sc_fast = _phase_grid_score(ref_onset[si0:si1], fast_bpm, fps=ref_fps)
                 if sc_fast >= sc_slow * 0.88:
                     should_merge_octave = True
 
             if same_bpm or should_merge_octave:
-                i0 = max(0, int(round(prev.start_sec * FPS)))
-                i1 = min(n_frames, int(round(seg.end_sec * FPS)))
+                i0 = max(0, int(round(prev.start_sec * ref_fps)))
+                i1 = min(n_ref, int(round(seg.end_sec * ref_fps)))
                 if should_merge_octave:
                     approx = seg.bpm if octave_up else prev.bpm
                 else:
@@ -826,7 +933,7 @@ def detect_bpm_segments(
                         prev.bpm * (prev.end_sec - prev.start_sec)
                         + seg.bpm * (seg.end_sec - seg.start_sec)
                     ) / max(0.1, seg.end_sec - prev.start_sec)
-                exact_bpm, conf = _refine_segment_bpm(onset[i0:i1], approx)
+                exact_bpm, conf = _refine_segment_bpm(ref_onset[i0:i1], approx, fps=ref_fps)
                 merged[-1] = BpmSegment(
                     start_sec=prev.start_sec,
                     end_sec=seg.end_sec,
@@ -836,14 +943,16 @@ def detect_bpm_segments(
                 continue
         merged.append(seg)
 
-    # Expand any low-confidence stretches that look like continuous accelerando ramps
+    # Only expand low-confidence stretches into accelerando ramps when the track is
+    # already clearly multi-BPM (len >= 3) and the stretch has very poor flat-tempo fit (< 0.35)
     final_segments: List[BpmSegment] = []
     for seg in merged:
-        ramp_subs = _track_accelerando_stretch(onset, seg.start_sec, seg.end_sec, seg.bpm, seg.confidence)
-        if ramp_subs:
-            final_segments.extend(ramp_subs)
-        else:
-            final_segments.append(seg)
+        if len(merged) >= 3 and seg.confidence < 0.35:
+            ramp_subs = _track_accelerando_stretch(onset, seg.start_sec, seg.end_sec, seg.bpm, seg.confidence)
+            if ramp_subs:
+                final_segments.extend(ramp_subs)
+                continue
+        final_segments.append(seg)
 
     return final_segments
 
@@ -955,19 +1064,44 @@ def compute_sync_fingerprint(
     half_bins = max(10, int(round((window_ms / 1000.0) * fps_fine)))
     n_cols = 2 * half_bins + 1
 
-    # Generate beat timestamps from the detected segment timeline
+    # Generate beat timestamps using the EXACT StepMania #BPMS timing model
+    # (anchored to first_beat_sec with 1/16-beat snapped transitions, matching format_sm_bpms)
     beat_times: List[float] = []
     if segments:
-        t_cur = max(0.0, first_beat_sec)
-        for idx, seg in enumerate(segments):
+        tmp_res = TrackBpmResult(
+            filepath="",
+            title="",
+            artist="",
+            duration_sec=duration_sec,
+            primary_bpm=segments[0].bpm,
+            min_bpm=segments[0].bpm,
+            max_bpm=segments[0].bpm,
+            first_beat_sec=first_beat_sec,
+            suggested_offset_sec=-first_beat_sec,
+            segments=segments,
+        )
+        seg_beats = tmp_res.compute_segment_beats(multiplier=multiplier)
+        t_seg_start = max(0.0, first_beat_sec)
+        for idx, (seg, beat_pos, _, _) in enumerate(seg_beats):
             bpm_eff = max(20.0, seg.bpm * multiplier)
             period = 60.0 / bpm_eff
-            seg_end = min(duration_sec, seg.end_sec)
-            if idx > 0:
-                t_cur = seg.start_sec
-            while t_cur < seg_end - 0.06 and len(beat_times) < 4000:
-                beat_times.append(t_cur)
+            if idx + 1 < len(seg_beats):
+                next_beat_pos = seg_beats[idx + 1][1]
+                n_seg_beats = max(0.0, next_beat_pos - beat_pos)
+                seg_dur = n_seg_beats * period
+                t_seg_end = min(duration_sec - 0.06, t_seg_start + seg_dur)
+            else:
+                t_seg_end = duration_sec - 0.06
+
+            # Emit integer beat timestamps inside this segment
+            first_int_beat = math.ceil(beat_pos - 1e-6)
+            t_cur = t_seg_start + (first_int_beat - beat_pos) * period
+            while t_cur < t_seg_end - 1e-6 and len(beat_times) < 4000:
+                if t_cur >= 0.0:
+                    beat_times.append(t_cur)
                 t_cur += period
+            if idx + 1 < len(seg_beats):
+                t_seg_start = t_seg_start + (seg_beats[idx + 1][1] - beat_pos) * period
     total_beats = len(beat_times)
     if total_beats < 4 or len(samples) < fft_fine + hop_fine:
         return (
@@ -1312,7 +1446,8 @@ def analyze_file(
             raise InterruptedError("Analysis cancelled")
 
         onset, rms_env = compute_onset_envelope(samples)
-        segments = detect_bpm_segments(onset, rms_env, duration_sec)
+        onset_fine, fps_fine = compute_fine_onset_envelope(samples)
+        segments = detect_bpm_segments(onset, rms_env, duration_sec, onset_fine=onset_fine, fps_fine=fps_fine)
 
         # Primary BPM = BPM of the longest-duration segment
         longest_seg = max(segments, key=lambda s: s.end_sec - s.start_sec)
