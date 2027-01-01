@@ -1429,6 +1429,95 @@ def _snap_segments_to_beat_grid(
     return aligned
 
 
+def _phase_lock_segments(
+    samples: np.ndarray,
+    segments: List[BpmSegment],
+    first_beat_sec: float,
+    duration_sec: float,
+) -> Tuple[List[BpmSegment], float]:
+    """
+    Aligns each segment's 1 ms rising-edge phase to 0.0 ms.
+    - Segment 0: nudges first_beat_sec directly to the 1 ms rising edge.
+    - Multi-BPM transitions: measures each incoming segment's 1 ms rising-edge bias
+      and inserts a standard StepMania 1-beat phase-sync bridge when |shift| >= 2 ms
+      so every segment stays laser-locked to 0.0 ms across crossfades and tempo jumps.
+    """
+    if not segments:
+        return segments, first_beat_sec
+
+    # Lock opening segment's first_beat_sec to its 1 ms rising edge
+    _, _, b0, c0, _ = compute_sync_fingerprint(
+        samples,
+        [segments[0]],
+        first_beat_sec,
+        min(duration_sec, max(segments[0].end_sec, 12.0)),
+        max_beats=120,
+    )
+    if c0 >= 18.0 and abs(b0) <= 45.0:
+        first_beat_sec = round(max(0.0, first_beat_sec + b0 / 1000.0), 4)
+
+    if len(segments) == 1:
+        return segments, first_beat_sec
+
+    out: List[BpmSegment] = [
+        BpmSegment(0.0, segments[0].end_sec, segments[0].bpm, segments[0].confidence)
+    ]
+    cur_t = first_beat_sec
+
+    for idx in range(len(segments) - 1):
+        prev_seg = out[-1]
+        nxt_raw = segments[idx + 1]
+        p_prev = 60.0 / max(20.0, prev_seg.bpm)
+
+        # Place the 1-beat bridge on the integer beat right before nxt_raw.start_sec
+        n_beats_prev = max(1, int(round((nxt_raw.start_sec - cur_t) / p_prev)) - 1)
+        t_bridge_start = cur_t + n_beats_prev * p_prev
+        t_nominal_next = t_bridge_start + p_prev
+
+        # Measure nxt_raw's 1 ms rising-edge bias relative to t_nominal_next
+        tmp_seg = BpmSegment(0.0, nxt_raw.end_sec, nxt_raw.bpm, nxt_raw.confidence)
+        _, _, b_nxt, c_nxt, _ = compute_sync_fingerprint(
+            samples,
+            [tmp_seg],
+            t_nominal_next,
+            min(duration_sec, nxt_raw.end_sec),
+            max_beats=120,
+        )
+        shift_sec = (b_nxt / 1000.0) if (c_nxt >= 15.0 and abs(b_nxt) <= 48.0) else 0.0
+        t_actual_next = t_nominal_next + shift_sec
+
+        if abs(shift_sec) >= 0.002:
+            bridge_dur = t_actual_next - t_bridge_start
+            if bridge_dur < 0.15:
+                bridge_dur += 60.0 / max(20.0, nxt_raw.bpm)
+                t_actual_next = t_bridge_start + bridge_dur
+            bridge_bpm = round(60.0 / bridge_dur, 4)
+            prev_seg.end_sec = round(t_bridge_start, 4)
+            out.append(
+                BpmSegment(
+                    start_sec=round(t_bridge_start, 4),
+                    end_sec=round(t_actual_next, 4),
+                    bpm=bridge_bpm,
+                    confidence=1.0,
+                )
+            )
+        else:
+            prev_seg.end_sec = round(t_nominal_next, 4)
+            t_actual_next = t_nominal_next
+
+        out.append(
+            BpmSegment(
+                start_sec=round(t_actual_next, 4),
+                end_sec=nxt_raw.end_sec,
+                bpm=nxt_raw.bpm,
+                confidence=nxt_raw.confidence,
+            )
+        )
+        cur_t = t_actual_next
+
+    return out, first_beat_sec
+
+
 def analyze_file(
     filepath: str,
     cancel_event: Optional[threading.Event] = None,
@@ -1464,7 +1553,7 @@ def analyze_file(
         onset_fine, fps_fine = compute_fine_onset_envelope(samples)
         segments = detect_bpm_segments(onset, rms_env, duration_sec, onset_fine=onset_fine, fps_fine=fps_fine)
 
-        # Primary BPM = BPM of the longest-duration segment
+        # Compute summary stats from main musical segments (before any 1-beat sync bridges)
         longest_seg = max(segments, key=lambda s: s.end_sec - s.start_sec)
         primary_bpm = longest_seg.bpm
         min_bpm = min(s.bpm for s in segments)
@@ -1473,45 +1562,21 @@ def analyze_file(
         opening = segments[0]
         first_beat = detect_first_beat(onset, rms_env, opening.bpm, opening.end_sec)
 
-        # Fine rising-edge offset refinement (nine-or-null inspired) on opening segment
-        _, _, bias_ms, sync_conf, _ = compute_sync_fingerprint(
-            samples,
-            [opening],
-            first_beat,
-            min(duration_sec, max(opening.end_sec, 20.0)),
-            multiplier=1.0,
-            max_beats=64,
-        )
-        if sync_conf >= 35.0 and 1.5 <= abs(bias_ms) <= 35.0:
-            refined_fb = round(max(0.0, first_beat + bias_ms / 1000.0), 3)
-            first_beat = refined_fb
-            bias_ms = 0.0
-
-        # Snap multi-BPM transition points onto exact musical beats so phase stays locked
+        # Snap multi-BPM transition points onto musical beats, then phase-lock every
+        # segment to its 1 ms rising edge (using 1-beat sync bridges when needed)
         if len(segments) > 1:
             segments = _snap_segments_to_beat_grid(onset, segments, first_beat)
-            # Final full-song rising-edge offset lock so the whole track centers on 0 ms
-            _, _, full_bias_ms, full_conf, _ = compute_sync_fingerprint(
-                samples,
-                segments,
-                first_beat,
-                duration_sec,
-                multiplier=1.0,
-                max_beats=240,
-            )
-            if full_conf >= 45.0 and 1.5 <= abs(full_bias_ms) <= 35.0:
-                shift = full_bias_ms / 1000.0
-                first_beat = round(max(0.0, first_beat + shift), 3)
-                for s_idx, seg in enumerate(segments):
-                    if s_idx > 0:
-                        seg.start_sec = round(max(0.0, seg.start_sec + shift), 3)
-                    if s_idx < len(segments) - 1:
-                        seg.end_sec = round(min(duration_sec, max(seg.start_sec, seg.end_sec + shift)), 3)
-                bias_ms = 0.0
-                sync_conf = full_conf
-            else:
-                bias_ms = full_bias_ms
-                sync_conf = full_conf
+        segments, first_beat = _phase_lock_segments(samples, segments, first_beat, duration_sec)
+
+        # Final verification pass for sync bias & confidence
+        _, _, bias_ms, sync_conf, _ = compute_sync_fingerprint(
+            samples,
+            segments,
+            first_beat,
+            duration_sec,
+            multiplier=1.0,
+            max_beats=240,
+        )
 
         suggested_offset = round(-first_beat, 3)
 
