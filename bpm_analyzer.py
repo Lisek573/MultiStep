@@ -36,6 +36,17 @@ def beat_to_measure_beat(beat: float) -> Tuple[int, float]:
     return measure, beat_in_measure
 
 
+def format_bpm_value(bpm: float) -> str:
+    """Formats a BPM with 2 to 4 decimal places (clean .00/.50 or up to 4 decimals when non-zero)."""
+    s = f"{bpm:.4f}".rstrip("0")
+    if s.endswith("."):
+        return f"{bpm:.2f}"
+    dec_part = s.split(".")[1]
+    if len(dec_part) < 2:
+        return f"{bpm:.2f}"
+    return s
+
+
 @dataclass
 class BpmSegment:
     """A contiguous section of a track with a steady tempo."""
@@ -70,8 +81,8 @@ class TrackBpmResult:
         if self.error:
             return "Error"
         if self.is_multi_bpm and abs(self.max_bpm - self.min_bpm) >= 1.0:
-            return f"{self.primary_bpm:.2f} ({self.min_bpm:.1f}–{self.max_bpm:.1f})"
-        return f"{self.primary_bpm:.2f}"
+            return f"{format_bpm_value(self.primary_bpm)} ({self.min_bpm:.1f}–{self.max_bpm:.1f})"
+        return format_bpm_value(self.primary_bpm)
 
     def compute_segment_beats(
         self,
@@ -539,12 +550,30 @@ def _refine_segment_bpm(
             best_score = sc
             best_bpm = float(cand)
 
-    refined_bpm = round(best_bpm, 2)
-    # Test nearest integer / .50 within ±0.12 BPM if audio grid agrees very closely (>= 94%)
-    snapped_bpm = snap_near_half_bpm(refined_bpm, tolerance=0.12)
+    # Step 3: 0.001 BPM refinement
+    u_lo = max(55.0, best_bpm - 0.02)
+    u_hi = min(600.0, best_bpm + 0.02)
+    for cand in np.arange(u_lo, u_hi + 0.0005, 0.001):
+        sc = _phase_grid_score(onset_slice, float(cand), n_bins=n_bins, fps=fps)
+        if sc > best_score:
+            best_score = sc
+            best_bpm = float(cand)
+
+    # Step 4: 0.0001 BPM micro-refinement (up to 4 decimal places for StepMania precision)
+    m_lo = max(55.0, best_bpm - 0.002)
+    m_hi = min(600.0, best_bpm + 0.002)
+    for cand in np.arange(m_lo, m_hi + 0.00005, 0.0001):
+        sc = _phase_grid_score(onset_slice, float(cand), n_bins=n_bins, fps=fps)
+        if sc > best_score:
+            best_score = sc
+            best_bpm = float(cand)
+
+    refined_bpm = round(best_bpm, 4)
+    # Snap to clean .00 / .50 only when the exact grid matches very tightly (>= 97%)
+    snapped_bpm = snap_near_half_bpm(refined_bpm, tolerance=0.06)
     if snapped_bpm != refined_bpm:
         snapped_score = _phase_grid_score(onset_slice, snapped_bpm, n_bins=n_bins, fps=fps)
-        if snapped_score >= best_score * 0.94:
+        if snapped_score >= best_score * 0.97:
             refined_bpm = snapped_bpm
             best_score = max(best_score, snapped_score)
 
@@ -719,7 +748,7 @@ def detect_bpm_segments(
     bpm_grid = np.arange(60.0, 320.5, 0.5, dtype=np.float32)
     n_states = len(bpm_grid)
 
-    win_sec = 4.0
+    win_sec = 4.5
     step_sec = 0.25
     win_frames = int(round(win_sec * FPS))
     step_frames = max(1, int(round(step_sec * FPS)))
@@ -782,8 +811,8 @@ def detect_bpm_segments(
                 return [BpmSegment(start_sec=0.0, end_sec=round(duration_sec, 3), bpm=exact_bpm, confidence=conf)]
 
     # Viterbi decoding with change-point penalty tuned for 0.25s steps (4 steps/sec)
-    change_penalty = 6.2
-    small_drift_penalty = 0.22
+    change_penalty = 7.0
+    small_drift_penalty = 0.25
 
     dp = np.zeros((n_steps, n_states), dtype=np.float32)
     backptr = np.zeros((n_steps, n_states), dtype=np.int32)
@@ -834,10 +863,10 @@ def detect_bpm_segments(
     med_bpm = float(np.median(path_bpm[seg_start_t:]))
     raw_segments.append((start_sec, duration_sec, med_bpm))
 
-    # Filter out very short blip segments (< 2.0s) by absorbing into neighbor
+    # Filter out short blip segments (< 3.0s) by absorbing into neighbor
     cleaned: List[Tuple[float, float, float]] = []
     for seg in raw_segments:
-        if (seg[1] - seg[0]) < 2.0 and len(raw_segments) > 1:
+        if (seg[1] - seg[0]) < 3.0 and len(raw_segments) > 1:
             if cleaned:
                 prev_s, _, prev_b = cleaned[-1]
                 cleaned[-1] = (prev_s, seg[1], prev_b)
@@ -846,7 +875,7 @@ def detect_bpm_segments(
         else:
             cleaned.append(seg)
 
-    if len(cleaned) > 1 and (cleaned[0][1] - cleaned[0][0]) < 2.0:
+    if len(cleaned) > 1 and (cleaned[0][1] - cleaned[0][0]) < 3.0:
         cleaned[1] = (0.0, cleaned[1][1], cleaned[1][2])
         cleaned.pop(0)
 
@@ -943,18 +972,7 @@ def detect_bpm_segments(
                 continue
         merged.append(seg)
 
-    # Only expand low-confidence stretches into accelerando ramps when the track is
-    # already clearly multi-BPM (len >= 3) and the stretch has very poor flat-tempo fit (< 0.35)
-    final_segments: List[BpmSegment] = []
-    for seg in merged:
-        if len(merged) >= 3 and seg.confidence < 0.35:
-            ramp_subs = _track_accelerando_stretch(onset, seg.start_sec, seg.end_sec, seg.bpm, seg.confidence)
-            if ramp_subs:
-                final_segments.extend(ramp_subs)
-                continue
-        final_segments.append(seg)
-
-    return final_segments
+    return merged
 
 
 def detect_first_beat(
@@ -1053,19 +1071,18 @@ def compute_sync_fingerprint(
     max_beats: int = 480,
 ) -> Tuple[np.ndarray, np.ndarray, float, float, int]:
     """
-    Computes a nine-or-null style beat-digest Sync Fingerprint around each detected beat.
-    Returns (digest_2d, rising_response_1d, bias_ms, confidence_pct, total_beats).
-    - digest_2d has shape (n_sampled_beats, n_time_bins) covering [-window_ms, +window_ms].
-    - rising_response_1d has shape (n_time_bins,) showing the rising-edge kernel response.
+    Computes a nine-or-null style 1 ms convolved rising-edge Sync Fingerprint around each beat.
+    Returns (convolved_2d, rising_response_1d, bias_ms, confidence_pct, total_beats).
+    - convolved_2d has shape (n_sampled_beats, n_time_bins) covering [-window_ms, +window_ms],
+      where each row is convolved with a rising-edge kernel so only sharp attacks light up.
     """
-    hop_fine = 44  # ~1.995 ms per frame at 22050 Hz
+    hop_fine = 22   # ~0.998 ms per frame at 22050 Hz (1 ms resolution)
     fft_fine = 256  # ~11.6 ms window
     fps_fine = float(SAMPLE_RATE) / float(hop_fine)
-    half_bins = max(10, int(round((window_ms / 1000.0) * fps_fine)))
+    half_bins = max(20, int(round((window_ms / 1000.0) * fps_fine)))
     n_cols = 2 * half_bins + 1
 
     # Generate beat timestamps using the EXACT StepMania #BPMS timing model
-    # (anchored to first_beat_sec with 1/16-beat snapped transitions, matching format_sm_bpms)
     beat_times: List[float] = []
     if segments:
         tmp_res = TrackBpmResult(
@@ -1093,7 +1110,6 @@ def compute_sync_fingerprint(
             else:
                 t_seg_end = duration_sec - 0.06
 
-            # Emit integer beat timestamps inside this segment
             first_int_beat = math.ceil(beat_pos - 1e-6)
             t_cur = t_seg_start + (first_int_beat - beat_pos) * period
             while t_cur < t_seg_end - 1e-6 and len(beat_times) < 4000:
@@ -1102,6 +1118,7 @@ def compute_sync_fingerprint(
                 t_cur += period
             if idx + 1 < len(seg_beats):
                 t_seg_start = t_seg_start + (seg_beats[idx + 1][1] - beat_pos) * period
+
     total_beats = len(beat_times)
     if total_beats < 4 or len(samples) < fft_fine + hop_fine:
         return (
@@ -1112,67 +1129,66 @@ def compute_sync_fingerprint(
             total_beats,
         )
 
-    # Subsample evenly if there are more than max_beats so rendering stays fast & crisp
     if total_beats > max_beats:
         pick = np.linspace(0, total_beats - 1, max_beats).astype(np.int32)
         sampled_times = [beat_times[i] for i in pick]
     else:
         sampled_times = beat_times
 
-    # Compute band-limited spectral energy at ~2 ms resolution around each beat
+    # Compute 1 ms band-limited spectral energy around each beat, plus extra margin for convolution
+    k_half = max(4, int(round(0.006 * fps_fine)))  # ~6 ms each side
+    ext_half = half_bins + k_half
+    n_ext = 2 * ext_half + 1
     win = np.hanning(fft_fine).astype(np.float32)
-    # Bins 1..70 cover ~86 Hz to ~6030 Hz (rhythmic body, skipping DC rumble & hiss)
     bin_lo, bin_hi = 1, 70
     n_samples = len(samples)
     half_fft = fft_fine // 2
 
-    rows: List[np.ndarray] = []
-    for bt in sampled_times:
-        center_sample = int(round(bt * SAMPLE_RATE))
-        row = np.zeros(n_cols, dtype=np.float32)
-        # Extract frames for offsets -half_bins .. +half_bins
-        starts = center_sample + (np.arange(-half_bins, half_bins + 1) * hop_fine) - half_fft
-        valid = (starts >= 0) & (starts + fft_fine <= n_samples)
-        if not np.any(valid):
-            rows.append(row)
-            continue
-        v_starts = starts[valid]
-        frame_mat = np.stack([samples[s : s + fft_fine] for s in v_starts], axis=0) * win
-        mag = np.abs(np.fft.rfft(frame_mat, axis=1))[:, bin_lo:bin_hi]
-        energy = np.mean(np.log1p(12.0 * mag), axis=1)
-        row[valid] = energy
-        # Per-beat min-max normalize so quiet & loud sections show up equally clearly
-        r_min = float(np.min(row))
-        r_max = float(np.max(row))
-        if r_max - r_min > 1e-6:
-            row = (row - r_min) / (r_max - r_min)
-        rows.append(row)
-
-    digest = np.vstack(rows).astype(np.float32)  # (n_rows, n_cols)
-
-    # Rising-edge kernel (nine-or-null inspired): negative before transient, positive after
-    k_half = max(3, int(round(0.008 * fps_fine)))  # ~8 ms each side
+    # Rising-edge kernel (nine-or-null inspired): negative before attack, positive after
     kernel = np.concatenate([
         -np.ones(k_half, dtype=np.float32),
         np.zeros(1, dtype=np.float32),
         np.ones(k_half, dtype=np.float32),
-    ])
-    mean_profile = np.mean(digest, axis=0)
-    # Pad edges by repeating boundary values to avoid edge artifacts
-    padded = np.pad(mean_profile, k_half, mode="edge")
-    conv = np.convolve(padded, kernel[::-1], mode="valid")
-    if len(conv) != n_cols:
-        conv = conv[:n_cols]
+    ]) / float(k_half)
+    k_rev = kernel[::-1]
 
-    # Locate peak rising edge within the interior (ignore extreme ±3 bins)
-    margin = min(3, half_bins - 1)
-    search_slice = conv[margin : n_cols - margin]
+    conv_rows: List[np.ndarray] = []
+    offsets = np.arange(-ext_half, ext_half + 1) * hop_fine
+    for bt in sampled_times:
+        center_sample = int(round(bt * SAMPLE_RATE))
+        raw_row = np.zeros(n_ext, dtype=np.float32)
+        starts = center_sample + offsets - half_fft
+        valid = (starts >= 0) & (starts + fft_fine <= n_samples)
+        if np.any(valid):
+            v_starts = starts[valid]
+            frame_mat = np.stack([samples[s : s + fft_fine] for s in v_starts], axis=0) * win
+            mag = np.abs(np.fft.rfft(frame_mat, axis=1))[:, bin_lo:bin_hi]
+            raw_row[valid] = np.mean(np.log1p(12.0 * mag), axis=1)
+        # Convolve this beat row with rising-edge kernel -> sharp vertical stripe at attack
+        c_row = np.convolve(raw_row, k_rev, mode="valid")
+        if len(c_row) != n_cols:
+            c_row = c_row[:n_cols]
+        conv_rows.append(c_row)
+
+    conv_mat = np.vstack(conv_rows).astype(np.float32)  # (n_rows, n_cols)
+    mean_resp = np.mean(conv_mat, axis=0)
+
+    # Normalize convolved heatmap robustly (p10..p98) so rising edges pop like nine-or-null
+    lo_v = float(np.percentile(conv_mat, 10))
+    hi_v = float(np.percentile(conv_mat, 98.5))
+    if hi_v - lo_v > 1e-6:
+        vis_mat = np.clip((conv_mat - lo_v) / (hi_v - lo_v), 0.0, 1.0)
+    else:
+        vis_mat = np.zeros_like(conv_mat)
+
+    # Locate peak rising edge within interior (ignore extreme ±4 ms)
+    margin = min(4, half_bins - 1)
+    search_slice = mean_resp[margin : n_cols - margin]
     peak_rel = int(np.argmax(search_slice))
     peak_idx = peak_rel + margin
 
-    # Parabolic sub-bin interpolation for sub-millisecond bias estimate
     if 0 < peak_idx < n_cols - 1:
-        y0, y1, y2 = float(conv[peak_idx - 1]), float(conv[peak_idx]), float(conv[peak_idx + 1])
+        y0, y1, y2 = float(mean_resp[peak_idx - 1]), float(mean_resp[peak_idx]), float(mean_resp[peak_idx + 1])
         denom = (y0 - 2.0 * y1 + y2)
         delta = 0.5 * (y0 - y2) / denom if abs(denom) > 1e-9 else 0.0
         delta = max(-0.5, min(0.5, delta))
@@ -1181,13 +1197,12 @@ def compute_sync_fingerprint(
 
     bias_ms = ((peak_idx + delta) - half_bins) * (1000.0 / fps_fine)
 
-    # Confidence: how sharply the rising-edge peak stands out above the median/std
-    med = float(np.median(conv))
-    std = float(np.std(conv)) + 1e-6
-    z_score = (float(conv[peak_idx]) - med) / std
-    confidence_pct = float(np.clip((z_score - 1.0) / 3.5 * 100.0, 0.0, 100.0))
+    med = float(np.median(mean_resp))
+    std = float(np.std(mean_resp)) + 1e-6
+    z_score = (float(mean_resp[peak_idx]) - med) / std
+    confidence_pct = float(np.clip((z_score - 1.0) / 4.0 * 100.0, 0.0, 100.0))
 
-    return digest, conv.astype(np.float32), round(float(bias_ms), 1), round(confidence_pct, 1), total_beats
+    return vis_mat.astype(np.float32), mean_resp.astype(np.float32), round(float(bias_ms), 1), round(confidence_pct, 1), total_beats
 
 
 def _viridis_lut() -> np.ndarray:
@@ -1262,12 +1277,12 @@ def render_sync_fingerprint_image(
         font_sub = ImageFont.load_default()
         font_tick = ImageFont.load_default()
 
-    # Heatmap: flip vertically so beat 0 is at the bottom and last beat is at the top
+    # Heatmap: flip vertically so beat 0 is at the bottom and last beat is at the top (sharp nearest pixels)
     lut = _viridis_lut()
     norm = np.clip(digest, 0.0, 1.0)
     idx_img = np.clip((norm * 255.0).astype(np.int32), 0, 255)[::-1, :]
     rgb = lut[idx_img]
-    heat_pil = Image.fromarray(rgb, mode="RGB").resize((plot_w, plot_h), Image.Resampling.BILINEAR)
+    heat_pil = Image.fromarray(rgb, mode="RGB").resize((plot_w, plot_h), Image.Resampling.NEAREST)
     canvas.paste(heat_pil, (pad_l, pad_t))
 
     # Plot border

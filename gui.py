@@ -25,6 +25,7 @@ from bpm_analyzer import (
     SUPPORTED_EXTENSIONS,
     TrackBpmResult,
     collect_supported_files,
+    format_bpm_value,
     generate_sync_fingerprint_for_result,
     _format_mmss,
 )
@@ -1969,8 +1970,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         m = self._bpm_multiplier
         p = res.primary_bpm * m
         if res.is_multi_bpm and abs(res.max_bpm - res.min_bpm) >= 1.0:
-            return f"{p:.2f} ({res.min_bpm * m:.1f}–{res.max_bpm * m:.1f})"
-        return f"{p:.2f}"
+            return f"{format_bpm_value(p)} ({res.min_bpm * m:.1f}–{res.max_bpm * m:.1f})"
+        return format_bpm_value(p)
 
     def _on_bpm_multiplier_changed(self, choice: str):
         mult_map = {"half": 0.5, "normal": 1.0, "double": 2.0}
@@ -2024,7 +2025,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         m = self._bpm_multiplier
         bpm_val = res.primary_bpm * m
         summary = (
-            f"{self.i18n.t('bpm_lbl_bpm')} {bpm_val:.2f}   |   "
+            f"{self.i18n.t('bpm_lbl_bpm')} {format_bpm_value(bpm_val)}   |   "
             f"{self.i18n.t('bpm_lbl_offset')} {res.suggested_offset_sec:.3f}"
         )
         self.bpm_detail_summary_lbl.configure(text=summary)
@@ -2034,7 +2035,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         seg_beats = res.compute_segment_beats(multiplier=m)
         if res.is_multi_bpm:
             for idx, (seg, beat_pos, measure, beat_in_m) in enumerate(seg_beats, start=1):
-                seg_bpm = f"{seg.bpm * m:.2f}"
+                seg_bpm = format_bpm_value(seg.bpm * m)
                 tag = "odd" if idx % 2 == 1 else "even"
                 raw_vals = (
                     str(idx),
@@ -2054,7 +2055,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         else:
             seg = res.segments[0] if res.segments else None
             end_str = _format_mmss(seg.end_sec) if seg else _format_mmss(res.duration_sec)
-            bpm_str = f"{bpm_val:.2f}"
+            bpm_str = format_bpm_value(bpm_val)
             raw_vals = (
                 "1",
                 f"0:00.000–{end_str}",
@@ -2417,7 +2418,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             "- darkdetect (BSD-3-Clause) — https://github.com/albertosottile/darkdetect\n"
             "- NumPy (BSD-3-Clause) — https://github.com/numpy/numpy\n"
             "- PyInstaller (GPL-2.0+ with Bootloader Exception) — https://github.com/pyinstaller/pyinstaller\n"
-            "- FFmpeg (GPL-3.0 external binary, not bundled) — https://ffmpeg.org/"
+            "- FFmpeg (GPL-3.0 external binary, not bundled) — https://ffmpeg.org/\n"
+            "- +9ms or Null? / nine-or-null (MIT License, Copyright (c) 2023 Telperion) — https://github.com/telperion/nine-or-null"
         )
 
     def _open_credits_popup(self):
