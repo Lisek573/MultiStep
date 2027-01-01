@@ -13,8 +13,12 @@
 
 ### BPM Analyzer
 - Drop `mp3`, `mp4`, `ogg`, `wav`, or `flac` files (or whole folders) to scan them all at once.
-- Finds single-BPM and multi-BPM songs and gives you a starting StepMania `#OFFSET`.
+- Finds single-BPM and multi-BPM songs and gives you a starting StepMania `#OFFSET`, plus a **Sync Check** fingerprint viewer.
 - Switch between **Half**, **Normal**, and **Double** BPM, click any row in the timeline to copy its BPM, or copy the `#OFFSET` value and `#BPMS` tag straight into your simfile.
+
+### BG Video (StepMania Sync & Xvid Export)
+- Drop your hand-cut simfile audio and the full source video to automatically align and cut the video to match — including **middle cuts/splices**.
+- Auto-suggests StepMania `#OFFSET` (editable) and trims the front to Beat 0, exporting silent `1280×720` `30 fps` progressive Xvid AVI (`1500 kbps`, `Advanced Simple Profile`, `XVID`) with one-click `#BGCHANGES` copy.
 
 ### Local Converter
 - **Video → Editor MP4**: transcodes local video into editing-ready MP4 (`libx264 -crf 23`, `aac 192k`).
@@ -38,8 +42,9 @@
 </p>
 
 <details>
-  <summary>More screenshots (Local Converter &amp; Media Fetch)</summary>
+  <summary>More screenshots (BG Video, Local Converter &amp; Media Fetch)</summary>
   <p align="center">
+    <img src="assets/screenshot_bgvideo.png" alt="MultiStep BG Video tab" width="760"><br><br>
     <img src="assets/screenshot_convert.png" alt="MultiStep Local Converter tab" width="760"><br><br>
     <img src="assets/screenshot_fetch.png" alt="MultiStep Media Fetch tab" width="760">
   </p>
