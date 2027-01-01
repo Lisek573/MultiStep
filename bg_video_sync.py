@@ -200,9 +200,9 @@ def format_timestamp(sec: float) -> str:
 
 
 def format_bgchanges_tag(output_path: str) -> str:
-    """Formats a StepMania #BGCHANGES tag for beat 0.000."""
+    """Formats a StepMania #BGCHANGES tag for beat 0.000 using StretchNoLoop."""
     filename = os.path.basename(output_path)
-    return f"#BGCHANGES:0.000={filename}=1.000=0=0=1;"
+    return f"#BGCHANGES:0.000={filename}=1.000=0=0=0=StretchNoLoop====;"
 
 
 def _probe_duration_ffmpeg(ffmpeg_cmd: str, filepath: str) -> float:
@@ -933,9 +933,9 @@ class BgVideoExporter:
                 "-an",
             ]
             if use_libxvid:
-                cmd += ["-c:v", "libxvid", "-b:v", f"{bitrate_kbps}k"]
+                cmd += ["-c:v", "libxvid", "-vtag", "XVID", "-bf", "2", "-b:v", f"{bitrate_kbps}k"]
             else:
-                cmd += ["-c:v", "mpeg4", "-vtag", "XVID", "-b:v", f"{bitrate_kbps}k"]
+                cmd += ["-c:v", "mpeg4", "-vtag", "XVID", "-bf", "2", "-b:v", f"{bitrate_kbps}k"]
 
             cmd += ["-r", str(fps), "-y", output_path]
 
