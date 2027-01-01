@@ -18,6 +18,7 @@ class ConfigManager:
         "video_quality": "best",        # "best", "1080p", "720p", "480p"
         "audio_format": "mp3",          # "mp3", "m4a", "wav", "flac"
         "convert_for_editor": False,    # post-download ffmpeg conversion
+        "auto_send_bpm": False,         # auto-send fetched MP3/WAV to BPM Analyzer
         "theme": "Dark",                # "Dark", "Light", "System"
         "language": "pl",               # "en", "pl", "ja"
         "tab_order": ["convert", "bpm", "download"],

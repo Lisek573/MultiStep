@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 from typing import Callable, Dict, List, Optional
@@ -21,8 +22,10 @@ from tkinterdnd2 import TkinterDnD, DND_ALL, DND_FILES, DND_TEXT
 
 from bpm_analyzer import (
     BpmAnalyzerRunner,
+    SUPPORTED_EXTENSIONS,
     TrackBpmResult,
     collect_supported_files,
+    generate_sync_fingerprint_for_result,
     _format_mmss,
 )
 from config_manager import ConfigManager
@@ -170,6 +173,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
 
         self._last_result_file: Optional[str] = None
+        self._active_job_kind: Optional[str] = None
         self._is_working = False
         self.current_ytdlp_ver = DependencyManager.get_current_ytdlp_version()
 
@@ -261,9 +265,24 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.title_lbl.pack(side="left")
 
-        # Right: Compact Language & Theme selectors (no redundant labels)
+        # Right: Credits link + Compact Language & Theme selectors
         right_controls = ctk.CTkFrame(header_bar, fg_color="transparent")
         right_controls.grid(row=0, column=2, sticky="e", pady=11)
+
+        self.credits_btn = ctk.CTkButton(
+            right_controls,
+            text=self.i18n.t("btn_credits"),
+            width=66,
+            height=32,
+            corner_radius=8,
+            fg_color="transparent",
+            hover_color=("#F1E2CF", "#2B2822"),
+            text_color=("#775D4F", "#B9AB95"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            cursor="hand2",
+            command=self._open_credits_popup,
+        )
+        self.credits_btn.pack(side="left", padx=(0, 8))
 
         self.lang_option = ctk.CTkOptionMenu(
             right_controls,
@@ -704,6 +723,18 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.convert_hint_lbl.pack(anchor="w")
 
+        self.auto_send_bpm_var = tk.BooleanVar(
+            value=self.config_manager.get("auto_send_bpm", False)
+        )
+        self.auto_send_bpm_check = ctk.CTkCheckBox(
+            opt_frame,
+            text=self.i18n.t("chk_auto_send_bpm"),
+            variable=self.auto_send_bpm_var,
+            command=self._on_auto_send_bpm_toggled,
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self.auto_send_bpm_check.pack(anchor="w", pady=(8, 0))
+
         # 5. Download Action Button
         btn_frame = ctk.CTkFrame(tab, fg_color="transparent")
         btn_frame.grid(row=5, column=0, columnspan=3, sticky="ew", padx=10, pady=(16, 10))
@@ -1117,12 +1148,22 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.bpm_copy_sm_btn = ctk.CTkButton(
             copy_row,
             text=self.i18n.t("bpm_btn_copy_sm"),
-            width=106,
+            width=102,
             command=self._copy_selected_sm,
             state="disabled",
             **btn_kwargs,
         )
-        self.bpm_copy_sm_btn.pack(side="left")
+        self.bpm_copy_sm_btn.pack(side="left", padx=(0, 6))
+
+        self.bpm_sync_check_btn = ctk.CTkButton(
+            copy_row,
+            text=self.i18n.t("bpm_btn_sync_check"),
+            width=96,
+            command=self._open_sync_fingerprint_popup,
+            state="disabled",
+            **btn_kwargs,
+        )
+        self.bpm_sync_check_btn.pack(side="left")
 
         # Half / Normal / Double multiplier selector for half/double-time adjustment
         self.bpm_mult_var = tk.StringVar(value="normal")
@@ -1337,7 +1378,21 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             text_color=("#2E251A", "#F3F4F6"),
             command=self._open_result_folder,
         )
-        self.open_result_folder_btn.pack(side="left")
+        self.open_result_folder_btn.pack(side="left", padx=(0, 8))
+
+        self.check_bpm_btn = ctk.CTkButton(
+            self.complete_actions_frame,
+            text=self.i18n.t("btn_check_bpm"),
+            width=112,
+            height=30,
+            corner_radius=5,
+            fg_color=("#F6922E", "#EFAA43"),
+            hover_color=("#E07E1C", "#D9952E"),
+            text_color=("#311C0F", "#241808"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._send_last_result_to_bpm,
+        )
+        self.check_bpm_btn.pack(side="left")
         self.complete_actions_frame.pack_forget()
 
         # Log toggle button & Log text area
@@ -1555,6 +1610,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _attach_tooltips(self):
         """Attaches theme-aware, localized hover tooltips to key controls."""
         self._tooltips = [
+            Tooltip(self.credits_btn, lambda: self.i18n.t("tt_credits")),
             Tooltip(self.lang_option, lambda: self.i18n.t("tt_lang")),
             Tooltip(self.theme_option, lambda: self.i18n.t("tt_theme")),
             *[Tooltip(btn, lambda: self.i18n.t("tt_tab_drag")) for btn in self._tab_buttons.values()],
@@ -1567,10 +1623,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             Tooltip(self.bpm_mult_seg, lambda: self.i18n.t("tt_bpm_mult")),
             Tooltip(self.bpm_copy_offset_btn, lambda: self.i18n.t("tt_bpm_copy_offset")),
             Tooltip(self.bpm_copy_sm_btn, lambda: self.i18n.t("tt_bpm_copy_sm")),
+            Tooltip(self.bpm_sync_check_btn, lambda: self.i18n.t("tt_bpm_sync_check")),
             Tooltip(self.bpm_timeline_tree, lambda: self.i18n.t("tt_bpm_timeline")),
             Tooltip(self.url_entry, lambda: self.i18n.t("tt_fetch_url")),
             Tooltip(self.mode_seg, lambda: self.i18n.t("tt_fetch_mode")),
             Tooltip(self.convert_editor_check, lambda: self.i18n.t("tt_fetch_editor")),
+            Tooltip(self.auto_send_bpm_check, lambda: self.i18n.t("tt_fetch_auto_bpm")),
             Tooltip(self.update_engine_btn, lambda: self.i18n.t("tt_fetch_update")),
         ]
 
@@ -1641,12 +1699,22 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 self.bpm_timeline_tree.heading("bpm", text=self.i18n.t("bpm_col_bpm"))
             self.bpm_copy_offset_btn.configure(text=self.i18n.t("bpm_btn_copy_offset"))
             self.bpm_copy_sm_btn.configure(text=self.i18n.t("bpm_btn_copy_sm"))
+            if hasattr(self, "bpm_sync_check_btn"):
+                self.bpm_sync_check_btn.configure(text=self.i18n.t("bpm_btn_sync_check"))
             self._apply_bpm_mult_labels()
             self._render_selected_bpm_details()
+
+        # Header & Fetch extra controls
+        if hasattr(self, "credits_btn"):
+            self.credits_btn.configure(text=self.i18n.t("btn_credits"))
+        if hasattr(self, "auto_send_bpm_check"):
+            self.auto_send_bpm_check.configure(text=self.i18n.t("chk_auto_send_bpm"))
 
         # Bottom
         self.open_result_btn.configure(text=self.i18n.t("btn_open_file"))
         self.open_result_folder_btn.configure(text=self.i18n.t("btn_show_in_folder"))
+        if hasattr(self, "check_bpm_btn"):
+            self.check_bpm_btn.configure(text=self.i18n.t("btn_check_bpm"))
         self.log_toggle_btn.configure(text=self.i18n.t("btn_hide_log" if self._log_visible else "btn_show_log"))
         self.copy_log_btn.configure(text=self.i18n.t("btn_copy_log"))
 
@@ -1742,6 +1810,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         if hasattr(self, "convert_editor_check"):
             self.convert_editor_check.configure(state="normal" if (is_video and not self._is_working) else "disabled")
+        if hasattr(self, "auto_send_bpm_check"):
+            self.auto_send_bpm_check.configure(state="normal" if ((not is_video) and not self._is_working) else "disabled")
 
     def _on_quality_changed(self, choice: str):
         """Stores quality / format preferences."""
@@ -1757,6 +1827,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         """Saves editor conversion preference."""
         val = self.convert_editor_var.get()
         self.config_manager.set("convert_for_editor", val)
+
+    def _on_auto_send_bpm_toggled(self):
+        """Saves auto-send-to-BPM preference for fetched audio."""
+        val = self.auto_send_bpm_var.get()
+        self.config_manager.set("auto_send_bpm", val)
 
     def _on_theme_changed(self, choice: str):
         """Applies and saves theme preference."""
@@ -1926,6 +2001,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         copy_btns = (
             self.bpm_copy_offset_btn,
             self.bpm_copy_sm_btn,
+            self.bpm_sync_check_btn,
         )
 
         self._bpm_timeline_row_bpms = {}
@@ -2078,6 +2154,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             audio_format = "mp3"
         convert_for_editor = self.convert_editor_var.get() if is_video else False
 
+        self._active_job_kind = "download"
         self._set_working_state(True, self.i18n.t("btn_cancel_download"))
         self.complete_actions_frame.pack_forget()
         self.progress_bar.set(0.0)
@@ -2109,6 +2186,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             return
 
         mode = self.convert_mode_var.get()
+        self._active_job_kind = "convert"
         self._set_working_state(True, self.i18n.t("btn_cancel_convert"))
         self.complete_actions_frame.pack_forget()
         self.progress_bar.set(0.0)
@@ -2180,11 +2258,210 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 self._last_result_file = filepath
                 self.status_lbl.configure(text=summary)
                 self.progress_bar.set(1.0)
+                ext = os.path.splitext(filepath)[1].lower()
+                if hasattr(self, "check_bpm_btn"):
+                    if ext in SUPPORTED_EXTENSIONS:
+                        self.check_bpm_btn.pack(side="left")
+                    else:
+                        self.check_bpm_btn.pack_forget()
                 self.complete_actions_frame.pack(fill="x", pady=(0, 8))
+
+                # Auto-send fetched MP3/WAV straight to BPM Analyzer when enabled
+                if (
+                    self._active_job_kind == "download"
+                    and self.mode_var.get() == "audio"
+                    and self.auto_send_bpm_var.get()
+                    and ext in (".mp3", ".wav")
+                    and os.path.exists(filepath)
+                ):
+                    self._send_file_to_bpm(filepath)
             else:
                 self.status_lbl.configure(text=summary)
                 self.complete_actions_frame.pack_forget()
+            self._active_job_kind = None
         self.after(0, _update)
+
+    def _send_last_result_to_bpm(self):
+        """Sends the last fetched or converted file directly to the BPM Analyzer tab."""
+        if self._last_result_file and os.path.exists(self._last_result_file):
+            self._send_file_to_bpm(self._last_result_file)
+        else:
+            messagebox.showwarning(
+                self.i18n.t("dialog_file_not_found_title"),
+                self.i18n.t("dialog_file_not_found_msg"),
+            )
+
+    def _send_file_to_bpm(self, filepath: str):
+        """Switches to the BPM Analyzer tab and immediately analyzes the given file."""
+        self._select_tab("bpm")
+        self._enqueue_bpm_paths([filepath])
+
+    def _open_sync_fingerprint_popup(self):
+        """Opens a nine-or-null style Sync Fingerprint viewer for the selected BPM track."""
+        res = self._bpm_results.get(self._selected_bpm_iid) if self._selected_bpm_iid else None
+        if not res or res.error:
+            return
+
+        win = ctk.CTkToplevel(self)
+        win.title(f"{self.i18n.t('sync_popup_title')} — {res.title}")
+        win.geometry("680x605")
+        win.minsize(680, 595)
+        win.transient(self)
+        win.grab_set()
+        win.bind("<Escape>", lambda _e: win.destroy())
+
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=16, pady=14)
+
+        img_lbl = ctk.CTkLabel(
+            body,
+            text=self.i18n.t("sync_popup_loading"),
+            width=640,
+            height=460,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color=("#F1E2CF", "#181612"),
+            corner_radius=10,
+        )
+        img_lbl.pack(pady=(0, 8))
+
+        hint_lbl = ctk.CTkLabel(
+            body,
+            text=self.i18n.t("sync_popup_hint"),
+            font=ctk.CTkFont(size=11),
+            text_color=("#775D4F", "#B9AB95"),
+            wraplength=620,
+            justify="center",
+        )
+        hint_lbl.pack(pady=(0, 10))
+
+        close_btn = ctk.CTkButton(
+            body,
+            text=self.i18n.t("sync_popup_close"),
+            width=110,
+            height=32,
+            corner_radius=8,
+            command=win.destroy,
+        )
+        close_btn.pack()
+
+        mult = self._bpm_multiplier
+        dark_mode = ctk.get_appearance_mode() == "Dark"
+
+        def _worker():
+            try:
+                pil_img, _bias, _conf, _beats = generate_sync_fingerprint_for_result(
+                    res, multiplier=mult, dark_mode=dark_mode
+                )
+                def _show():
+                    if not win.winfo_exists():
+                        return
+                    ctk_img = ctk.CTkImage(light_image=pil_img, dark_image=pil_img, size=(640, 460))
+                    win._sync_ctk_img = ctk_img  # keep reference alive
+                    img_lbl.configure(image=ctk_img, text="")
+                self.after(0, _show)
+            except Exception as exc:
+                err_msg = str(exc)
+                def _err(msg=err_msg):
+                    if win.winfo_exists():
+                        img_lbl.configure(text=f"Error: {msg}")
+                self.after(0, _err)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _load_credits_text(self) -> str:
+        """Builds the Credits & Licenses text from LICENSE and THIRD_PARTY_LICENSES.md."""
+        parts = [
+            "MultiStep — Rhythm Game Multitool",
+            "Licensed under the MIT License.",
+            "",
+            "Sync Fingerprint visualization inspired by +9ms or Null? (telperion/nine-or-null) and beware's beat digest concept.",
+            "",
+            "============================================================",
+            "",
+        ]
+        tp_path = get_resource_path("THIRD_PARTY_LICENSES.md")
+        if os.path.isfile(tp_path):
+            try:
+                with open(tp_path, "r", encoding="utf-8") as f:
+                    parts.append(f.read().strip())
+            except Exception:
+                parts.append(self._fallback_licenses_text())
+        else:
+            parts.append(self._fallback_licenses_text())
+
+        lic_path = get_resource_path("LICENSE")
+        if os.path.isfile(lic_path):
+            try:
+                with open(lic_path, "r", encoding="utf-8") as f:
+                    parts.extend(["", "============================================================", "", f.read().strip()])
+            except Exception:
+                pass
+        return "\n".join(parts)
+
+    @staticmethod
+    def _fallback_licenses_text() -> str:
+        return (
+            "Third-Party Libraries & Tools:\n"
+            "- yt-dlp (The Unlicense) — https://github.com/yt-dlp/yt-dlp\n"
+            "- CustomTkinter (CC0-1.0) — https://github.com/TomSchimansky/CustomTkinter\n"
+            "- tkinterdnd2 (MIT) — https://github.com/Eliav2/tkinterdnd2\n"
+            "- Pillow (MIT-CMU) — https://github.com/python-pillow/Pillow\n"
+            "- darkdetect (BSD-3-Clause) — https://github.com/albertosottile/darkdetect\n"
+            "- NumPy (BSD-3-Clause) — https://github.com/numpy/numpy\n"
+            "- PyInstaller (GPL-2.0+ with Bootloader Exception) — https://github.com/pyinstaller/pyinstaller\n"
+            "- FFmpeg (GPL-3.0 external binary, not bundled) — https://ffmpeg.org/"
+        )
+
+    def _open_credits_popup(self):
+        """Opens a closable in-app popup showing MultiStep credits and open-source licenses."""
+        if hasattr(self, "_credits_win") and self._credits_win is not None and self._credits_win.winfo_exists():
+            self._credits_win.focus()
+            return
+
+        win = ctk.CTkToplevel(self)
+        self._credits_win = win
+        win.title(self.i18n.t("credits_title"))
+        win.geometry("620x500")
+        win.minsize(480, 380)
+        win.transient(self)
+        win.grab_set()
+        win.bind("<Escape>", lambda _e: win.destroy())
+
+        body = ctk.CTkFrame(win, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=16, pady=14)
+        body.grid_columnconfigure(0, weight=1)
+        body.grid_rowconfigure(1, weight=1)
+
+        hdr = ctk.CTkLabel(
+            body,
+            text=self.i18n.t("credits_title"),
+            font=ctk.CTkFont(size=16, weight="bold"),
+            anchor="w",
+        )
+        hdr.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+
+        box = ctk.CTkTextbox(
+            body,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            wrap="word",
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#181612"),
+        )
+        box.grid(row=1, column=0, sticky="nsew", pady=(0, 12))
+        box.insert("1.0", self._load_credits_text())
+        box.configure(state="disabled")
+
+        close_btn = ctk.CTkButton(
+            body,
+            text=self.i18n.t("credits_close"),
+            width=110,
+            height=34,
+            corner_radius=8,
+            command=win.destroy,
+        )
+        close_btn.grid(row=2, column=0)
 
     def _open_result_file(self):
         """Launches the created/downloaded file in the default player."""

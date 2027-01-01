@@ -23,6 +23,8 @@ def build():
         "--name", "MultiStep",
         "--icon", "assets/app_icon.ico",
         "--add-data", "orange_theme.json;.",
+        "--add-data", "LICENSE;.",
+        "--add-data", "THIRD_PARTY_LICENSES.md;.",
         "--add-data", "assets/app_icon.ico;assets",
         "--add-data", "assets/logo.png;assets",
         "--collect-all", "tkinterdnd2",
