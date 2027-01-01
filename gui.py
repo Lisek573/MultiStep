@@ -20,10 +20,20 @@ import customtkinter as ctk
 from PIL import Image
 from tkinterdnd2 import TkinterDnD, DND_ALL, DND_FILES, DND_TEXT
 
+from bg_video_sync import (
+    AUDIO_EXTENSIONS,
+    AlignmentPlan,
+    BgVideoExporter,
+    VIDEO_EXTENSIONS,
+    align_audio_to_video,
+    format_bgchanges_tag,
+    format_timestamp,
+)
 from bpm_analyzer import (
     BpmAnalyzerRunner,
     SUPPORTED_EXTENSIONS,
     TrackBpmResult,
+    analyze_file,
     collect_supported_files,
     format_bpm_value,
     generate_sync_fingerprint_for_result,
@@ -193,6 +203,19 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             on_complete=self._on_bpm_complete,
         )
 
+        # BG Video Sync state
+        self._bgv_plan: Optional[AlignmentPlan] = None
+        self._bgv_align_run_id: int = 0
+        self._bgv_offset_run_id: int = 0
+        self._bgv_custom_output_path: Optional[str] = None
+        self._bgv_user_edited_offset: bool = False
+        self._bgv_setting_offset_programmatically: bool = False
+        self.bgv_exporter = BgVideoExporter(
+            on_progress=self._on_bgv_export_progress,
+            on_log=self._on_log,
+            on_complete=self._on_complete,
+        )
+
         # Window Setup — clean app name only
         self.title(self.i18n.t("app_title"))
         self.geometry("1040x760")
@@ -321,11 +344,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._build_ffmpeg_banner()
 
         self._tab_order: List[str] = list(
-            self.config_manager.get("tab_order", ["convert", "bpm", "download"])
+            self.config_manager.get("tab_order", ["convert", "bpm", "bgvideo", "download"])
         )
         self._tab_key_to_i18n: Dict[str, str] = {
             "convert": "tab_convert",
             "bpm": "tab_bpm",
+            "bgvideo": "tab_bgvideo",
             "download": "tab_download",
         }
         self._active_tab: str = self._tab_order[0]
@@ -335,7 +359,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._drag_origin_btn_x: int = 4
         self._drag_moved: bool = False
         self._tab_btn_w: int = 142
-        self._tab_slot_xs: List[int] = [4, 150, 296]
+        self._tab_slot_xs: List[int] = [4, 150, 296, 442]
 
         self.main_card = ctk.CTkFrame(
             self,
@@ -355,7 +379,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.tab_bar_track = ctk.CTkFrame(
             tab_header,
-            width=442,
+            width=588,
             height=40,
             corner_radius=10,
             fg_color=("#F1E2CF", "#2B2822"),
@@ -372,10 +396,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.tab_convert = ctk.CTkFrame(self.tab_stack, fg_color="transparent")
         self.tab_bpm = ctk.CTkFrame(self.tab_stack, fg_color="transparent")
+        self.tab_bgvideo = ctk.CTkFrame(self.tab_stack, fg_color="transparent")
         self.tab_download = ctk.CTkFrame(self.tab_stack, fg_color="transparent")
         self._tab_frames: Dict[str, ctk.CTkFrame] = {
             "convert": self.tab_convert,
             "bpm": self.tab_bpm,
+            "bgvideo": self.tab_bgvideo,
             "download": self.tab_download,
         }
         for frame in self._tab_frames.values():
@@ -383,6 +409,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self._build_convert_tab()
         self._build_bpm_tab()
+        self._build_bgvideo_tab()
         self._build_download_tab()
 
         self._init_tab_bar()
@@ -465,12 +492,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         # Swap slots only when dragged tab center crosses a slot midpoint
         center_x = new_x + (self._tab_btn_w / 2.0)
-        if center_x < 148:
-            target_idx = 0
-        elif center_x < 294:
-            target_idx = 1
-        else:
-            target_idx = 2
+        target_idx = min(
+            len(self._tab_slot_xs) - 1,
+            max(0, int((center_x - 4) // (self._tab_btn_w + 4))),
+        )
 
         cur_idx = self._tab_order.index(self._drag_tab_key)
         if target_idx != cur_idx:
@@ -900,6 +925,635 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.convert_btn.grid(row=6, column=0, columnspan=3, sticky="ew", padx=10, pady=(14, 10))
 
+    def _build_bgvideo_tab(self):
+        """Constructs StepMania BG Video Sync & Xvid AVI Exporter tab."""
+        tab = self.tab_bgvideo
+        tab.grid_columnconfigure(0, minsize=122)
+        tab.grid_columnconfigure(1, weight=1)
+        tab.grid_rowconfigure(4, weight=1)
+
+        # Row 0: Tab description
+        self.bgv_desc_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("tab_desc_bgvideo"),
+            font=ctk.CTkFont(size=12),
+            text_color=("#775D4F", "#B9AB95"),
+            anchor="w",
+        )
+        self.bgv_desc_lbl.grid(row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(2, 8))
+
+        # Row 1: Cut Audio Input
+        self.bgv_audio_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("bgv_audio_label"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+        )
+        self.bgv_audio_lbl.grid(row=1, column=0, sticky="w", padx=10, pady=5)
+
+        audio_row = ctk.CTkFrame(tab, fg_color="transparent")
+        audio_row.grid(row=1, column=1, columnspan=2, sticky="ew", padx=10, pady=5)
+        audio_row.grid_columnconfigure(0, weight=1)
+
+        self.bgv_audio_entry = ctk.CTkEntry(
+            audio_row,
+            placeholder_text=self.i18n.t("bgv_audio_placeholder"),
+            height=34,
+        )
+        self.bgv_audio_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.bgv_audio_entry.bind("<FocusOut>", self._on_bgv_audio_entry_commit)
+        self.bgv_audio_entry.bind("<Return>", self._on_bgv_audio_entry_commit)
+
+        self.bgv_choose_audio_btn = ctk.CTkButton(
+            audio_row,
+            text=self.i18n.t("bgv_btn_choose_audio"),
+            width=128,
+            height=34,
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
+            command=self._browse_bgv_audio,
+        )
+        self.bgv_choose_audio_btn.grid(row=0, column=1)
+
+        # Row 2: Source Video Input
+        self.bgv_video_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("bgv_video_label"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+        )
+        self.bgv_video_lbl.grid(row=2, column=0, sticky="w", padx=10, pady=5)
+
+        video_row = ctk.CTkFrame(tab, fg_color="transparent")
+        video_row.grid(row=2, column=1, columnspan=2, sticky="ew", padx=10, pady=5)
+        video_row.grid_columnconfigure(0, weight=1)
+
+        self.bgv_video_entry = ctk.CTkEntry(
+            video_row,
+            placeholder_text=self.i18n.t("bgv_video_placeholder"),
+            height=34,
+        )
+        self.bgv_video_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.bgv_video_entry.bind("<FocusOut>", self._on_bgv_video_entry_commit)
+        self.bgv_video_entry.bind("<Return>", self._on_bgv_video_entry_commit)
+
+        self.bgv_choose_video_btn = ctk.CTkButton(
+            video_row,
+            text=self.i18n.t("bgv_btn_choose_video"),
+            width=128,
+            height=34,
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
+            command=self._browse_bgv_video,
+        )
+        self.bgv_choose_video_btn.grid(row=0, column=1)
+
+        # Row 3: StepMania #OFFSET + Live Beat-0 Trim Hint + Re-align + Preset Badge
+        self.bgv_offset_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("bgv_offset_label"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+        )
+        self.bgv_offset_lbl.grid(row=3, column=0, sticky="w", padx=10, pady=6)
+
+        offset_row = ctk.CTkFrame(tab, fg_color="transparent")
+        offset_row.grid(row=3, column=1, columnspan=2, sticky="ew", padx=10, pady=6)
+        offset_row.grid_columnconfigure(1, weight=1)
+
+        self.bgv_offset_var = tk.StringVar(value="0.000")
+        self.bgv_offset_var.trace_add("write", self._on_bgv_offset_changed)
+
+        self.bgv_offset_entry = ctk.CTkEntry(
+            offset_row,
+            textvariable=self.bgv_offset_var,
+            width=110,
+            height=32,
+            font=ctk.CTkFont(family="Consolas", size=13, weight="bold"),
+        )
+        self.bgv_offset_entry.grid(row=0, column=0, sticky="w", padx=(0, 10))
+
+        self.bgv_offset_hint_lbl = ctk.CTkLabel(
+            offset_row,
+            text=self.i18n.t("bgv_offset_zero_hint"),
+            font=ctk.CTkFont(size=12),
+            text_color=("#775D4F", "#B9AB95"),
+            anchor="w",
+        )
+        self.bgv_offset_hint_lbl.grid(row=0, column=1, sticky="ew", padx=(0, 8))
+
+        self.bgv_redetect_btn = ctk.CTkButton(
+            offset_row,
+            text=self.i18n.t("bgv_btn_redetect"),
+            width=96,
+            height=30,
+            corner_radius=8,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._redetect_bgv_all,
+        )
+        self.bgv_redetect_btn.grid(row=0, column=2, sticky="e")
+
+        # Row 4: Detected Cuts & Sync Preview Card
+        preview_card = ctk.CTkFrame(
+            tab,
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#F8F1E3", "#181612"),
+        )
+        preview_card.grid(row=4, column=0, columnspan=3, sticky="nsew", padx=10, pady=(4, 6))
+        preview_card.grid_columnconfigure(0, weight=1)
+        preview_card.grid_rowconfigure(1, weight=1)
+
+        preview_hdr = ctk.CTkFrame(preview_card, fg_color="transparent")
+        preview_hdr.grid(row=0, column=0, sticky="ew", padx=10, pady=(6, 4))
+        preview_hdr.grid_columnconfigure(0, weight=1)
+
+        self.bgv_summary_lbl = ctk.CTkLabel(
+            preview_hdr,
+            text=self.i18n.t("bgv_summary_empty"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#311C0F", "#F3EADC"),
+            anchor="w",
+        )
+        self.bgv_summary_lbl.grid(row=0, column=0, sticky="ew")
+
+        self.bgv_preset_lbl = ctk.CTkLabel(
+            preview_hdr,
+            text=self.i18n.t("bgv_preset_badge"),
+            font=ctk.CTkFont(size=11),
+            text_color=("#775D4F", "#B9AB95"),
+            anchor="e",
+        )
+        self.bgv_preset_lbl.grid(row=0, column=1, sticky="e", padx=(10, 0))
+
+        tree_wrap = ctk.CTkFrame(preview_card, fg_color="transparent")
+        tree_wrap.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        tree_wrap.grid_columnconfigure(0, weight=1)
+        tree_wrap.grid_rowconfigure(0, weight=1)
+
+        self.bgv_tree = ttk.Treeview(
+            tree_wrap,
+            columns=("idx", "audio", "video", "dur", "match"),
+            show="headings",
+            style="MultiStep.Timeline.Treeview",
+            height=5,
+        )
+        self.bgv_tree.heading("idx", text=self.i18n.t("bgv_col_idx"), anchor="center")
+        self.bgv_tree.heading("audio", text=self.i18n.t("bgv_col_audio"), anchor="w")
+        self.bgv_tree.heading("video", text=self.i18n.t("bgv_col_video"), anchor="w")
+        self.bgv_tree.heading("dur", text=self.i18n.t("bgv_col_dur"), anchor="e")
+        self.bgv_tree.heading("match", text=self.i18n.t("bgv_col_match"), anchor="e")
+
+        self.bgv_tree.column("idx", width=44, minwidth=36, stretch=False, anchor="center")
+        self.bgv_tree.column("audio", width=210, minwidth=140, stretch=True, anchor="w")
+        self.bgv_tree.column("video", width=210, minwidth=140, stretch=True, anchor="w")
+        self.bgv_tree.column("dur", width=96, minwidth=72, stretch=False, anchor="e")
+        self.bgv_tree.column("match", width=86, minwidth=68, stretch=False, anchor="e")
+        self.bgv_tree.grid(row=0, column=0, sticky="nsew")
+
+        bgv_scroll = ctk.CTkScrollbar(tree_wrap, command=self.bgv_tree.yview)
+        bgv_scroll.grid(row=0, column=1, sticky="ns")
+        self.bgv_tree.configure(yscrollcommand=bgv_scroll.set)
+
+        # Row 5: Output Target
+        self.bgv_output_lbl = ctk.CTkLabel(
+            tab,
+            text=self.i18n.t("bgv_output_label"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+        )
+        self.bgv_output_lbl.grid(row=5, column=0, sticky="w", padx=10, pady=4)
+
+        out_row = ctk.CTkFrame(tab, fg_color="transparent")
+        out_row.grid(row=5, column=1, columnspan=2, sticky="ew", padx=10, pady=4)
+        out_row.grid_columnconfigure(0, weight=1)
+
+        self.bgv_target_lbl = ctk.CTkLabel(
+            out_row,
+            text=self.i18n.t("bgv_output_empty"),
+            font=ctk.CTkFont(size=12),
+            text_color=("#775D4F", "#B9AB95"),
+            anchor="w",
+        )
+        self.bgv_target_lbl.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        self.bgv_save_as_btn = ctk.CTkButton(
+            out_row,
+            text=self.i18n.t("bgv_btn_save_as"),
+            width=110,
+            height=30,
+            corner_radius=8,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
+            font=ctk.CTkFont(size=12),
+            command=self._browse_bgv_output,
+        )
+        self.bgv_save_as_btn.grid(row=0, column=1, sticky="e")
+
+        # Row 6: Export + Copy #BGCHANGES
+        btn_row = ctk.CTkFrame(tab, fg_color="transparent")
+        btn_row.grid(row=6, column=0, columnspan=3, sticky="ew", padx=10, pady=(8, 8))
+        btn_row.grid_columnconfigure(0, weight=1)
+
+        self.bgv_export_btn = ctk.CTkButton(
+            btn_row,
+            text=self.i18n.t("bgv_btn_export"),
+            height=44,
+            font=ctk.CTkFont(size=15, weight="bold"),
+            command=self._start_bgv_export,
+        )
+        self.bgv_export_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        self.bgv_copy_tag_btn = ctk.CTkButton(
+            btn_row,
+            text=self.i18n.t("bgv_btn_copy_bgchanges"),
+            width=170,
+            height=44,
+            corner_radius=10,
+            border_width=1,
+            border_color=("#DFCAB2", "#454034"),
+            fg_color=("#FDFCF8", "#2B2822"),
+            hover_color=("#F1E2CF", "#38342C"),
+            text_color=("#311C0F", "#F3EADC"),
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=self._copy_bgv_bgchanges,
+        )
+        self.bgv_copy_tag_btn.grid(row=0, column=1, sticky="e")
+
+        self._apply_treeview_theme()
+
+    # ----------------------------------------------------
+    # BG Video Sync Handlers
+    # ----------------------------------------------------
+
+    def _browse_bgv_audio(self):
+        chosen = filedialog.askopenfilename(
+            title=self.i18n.t("bgv_audio_label"),
+            filetypes=[
+                ("Audio Files", "*.ogg *.mp3 *.wav *.flac *.m4a *.aac *.opus"),
+                ("All Files", "*.*"),
+            ],
+        )
+        if chosen:
+            self._set_bgv_audio(os.path.normpath(chosen))
+
+    def _browse_bgv_video(self):
+        chosen = filedialog.askopenfilename(
+            title=self.i18n.t("bgv_video_label"),
+            filetypes=[
+                ("Video Files", "*.mp4 *.mkv *.webm *.avi *.mov *.m4v *.flv *.ts *.wmv"),
+                ("All Files", "*.*"),
+            ],
+        )
+        if chosen:
+            self._set_bgv_video(os.path.normpath(chosen))
+
+    def _browse_bgv_output(self):
+        default_path = self._get_bgv_output_path()
+        init_dir = os.path.dirname(default_path) if default_path else self.config_manager.get("download_dir")
+        init_file = os.path.basename(default_path) if default_path else "bg.avi"
+        chosen = filedialog.asksaveasfilename(
+            title=self.i18n.t("bgv_output_label"),
+            initialdir=init_dir,
+            initialfile=init_file,
+            defaultextension=".avi",
+            filetypes=[("Xvid AVI Video", "*.avi"), ("All Files", "*.*")],
+        )
+        if chosen:
+            self._bgv_custom_output_path = os.path.normpath(chosen)
+            self._update_bgv_output_label()
+
+    def _on_bgv_drop(self, event):
+        """Accepts audio, video, or both dropped together onto the BG Video tab."""
+        items = self._parse_drag_data_list(getattr(event, "data", ""))
+        dropped_audio = None
+        dropped_video = None
+        for path in items:
+            if not os.path.isfile(path):
+                continue
+            ext = os.path.splitext(path)[1].lower()
+            if ext in AUDIO_EXTENSIONS and dropped_audio is None:
+                dropped_audio = os.path.normpath(path)
+            elif ext in VIDEO_EXTENSIONS and dropped_video is None:
+                dropped_video = os.path.normpath(path)
+        if dropped_audio:
+            self._set_bgv_audio(dropped_audio, trigger_align=(dropped_video is None))
+        if dropped_video:
+            self._set_bgv_video(dropped_video)
+
+    def _set_bgv_audio(self, filepath: str, trigger_align: bool = True):
+        self._bgv_last_audio_path = filepath
+        self.bgv_audio_entry.delete(0, tk.END)
+        self.bgv_audio_entry.insert(0, filepath)
+        self._bgv_custom_output_path = None
+        self._bgv_user_edited_offset = False
+        self._update_bgv_output_label()
+        self._suggest_bgv_offset_async(filepath)
+        if trigger_align:
+            self._trigger_bgv_alignment()
+
+    def _set_bgv_video(self, filepath: str):
+        self._bgv_last_video_path = filepath
+        self.bgv_video_entry.delete(0, tk.END)
+        self.bgv_video_entry.insert(0, filepath)
+        self._update_bgv_output_label()
+        self._trigger_bgv_alignment()
+
+    def _on_bgv_audio_entry_commit(self, _event=None):
+        path = self.bgv_audio_entry.get().strip()
+        if path == getattr(self, "_bgv_last_audio_path", None):
+            return
+        self._bgv_last_audio_path = path
+        self._bgv_custom_output_path = None
+        self._update_bgv_output_label()
+        if path and os.path.isfile(path):
+            self._bgv_user_edited_offset = False
+            self._suggest_bgv_offset_async(path)
+            self._trigger_bgv_alignment()
+        else:
+            self._bgv_plan = None
+            self._refresh_bgv_preview_table()
+
+    def _on_bgv_video_entry_commit(self, _event=None):
+        path = self.bgv_video_entry.get().strip()
+        if path == getattr(self, "_bgv_last_video_path", None):
+            return
+        self._bgv_last_video_path = path
+        self._update_bgv_output_label()
+        if path and os.path.isfile(path):
+            self._trigger_bgv_alignment()
+        else:
+            self._bgv_plan = None
+            self._refresh_bgv_preview_table()
+
+    def _get_bgv_output_path(self) -> Optional[str]:
+        if self._bgv_custom_output_path:
+            return self._bgv_custom_output_path
+        audio_path = self.bgv_audio_entry.get().strip()
+        video_path = self.bgv_video_entry.get().strip()
+        if audio_path:
+            base, _ = os.path.splitext(audio_path)
+            candidate = f"{base}.avi"
+            if video_path and os.path.normcase(os.path.abspath(candidate)) == os.path.normcase(os.path.abspath(video_path)):
+                candidate = f"{base}_bg.avi"
+            return candidate
+        if video_path:
+            base, _ = os.path.splitext(video_path)
+            return f"{base}_bg.avi"
+        return None
+
+    def _update_bgv_output_label(self):
+        out_path = self._get_bgv_output_path()
+        if out_path:
+            self.bgv_target_lbl.configure(text=out_path)
+        else:
+            self.bgv_target_lbl.configure(text=self.i18n.t("bgv_output_empty"))
+
+    def _parse_bgv_offset(self) -> Optional[float]:
+        raw = self.bgv_offset_var.get().strip().replace(",", ".")
+        if not raw:
+            return 0.0
+        try:
+            return float(raw)
+        except ValueError:
+            return None
+
+    def _on_bgv_offset_changed(self, *_args):
+        if not self._bgv_setting_offset_programmatically:
+            self._bgv_user_edited_offset = True
+        self._update_bgv_offset_hint()
+        self._refresh_bgv_preview_table()
+
+    def _update_bgv_offset_hint(self):
+        if not hasattr(self, "bgv_offset_hint_lbl"):
+            return
+        val = self._parse_bgv_offset()
+        if val is None:
+            self.bgv_offset_hint_lbl.configure(text=self.i18n.t("bgv_offset_invalid"))
+        elif val < -1e-4:
+            self.bgv_offset_hint_lbl.configure(text=self.i18n.t("bgv_offset_trim_hint", sec=-val))
+        elif val > 1e-4:
+            self.bgv_offset_hint_lbl.configure(text=self.i18n.t("bgv_offset_pad_hint", sec=val))
+        else:
+            self.bgv_offset_hint_lbl.configure(text=self.i18n.t("bgv_offset_zero_hint"))
+
+    def _suggest_bgv_offset_async(self, audio_path: str):
+        """Uses BPM Analyzer in the background to suggest StepMania #OFFSET for the cut audio."""
+        self._bgv_offset_run_id += 1
+        run_id = self._bgv_offset_run_id
+        self.bgv_offset_hint_lbl.configure(text=self.i18n.t("bgv_offset_suggesting"))
+
+        def _worker():
+            res = analyze_file(audio_path)
+
+            def _apply():
+                if run_id != self._bgv_offset_run_id:
+                    return
+                if not res.error and not self._bgv_user_edited_offset:
+                    self._bgv_setting_offset_programmatically = True
+                    try:
+                        self.bgv_offset_var.set(f"{res.suggested_offset_sec:.3f}")
+                    finally:
+                        self._bgv_setting_offset_programmatically = False
+                self._update_bgv_offset_hint()
+                self._refresh_bgv_preview_table()
+
+            self.after(0, _apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _redetect_bgv_all(self):
+        audio_path = self.bgv_audio_entry.get().strip()
+        if audio_path and os.path.isfile(audio_path):
+            self._bgv_user_edited_offset = False
+            self._suggest_bgv_offset_async(audio_path)
+        self._trigger_bgv_alignment()
+
+    def _trigger_bgv_alignment(self):
+        """Runs audio-to-video cut alignment in a background thread whenever both files are set."""
+        audio_path = self.bgv_audio_entry.get().strip()
+        video_path = self.bgv_video_entry.get().strip()
+        if not (audio_path and os.path.isfile(audio_path) and video_path and os.path.isfile(video_path)):
+            self._bgv_plan = None
+            self._refresh_bgv_preview_table()
+            return
+
+        self._bgv_align_run_id += 1
+        run_id = self._bgv_align_run_id
+        self._bgv_plan = None
+        for item in self.bgv_tree.get_children():
+            self.bgv_tree.delete(item)
+        self.bgv_summary_lbl.configure(text=self.i18n.t("bgv_summary_aligning"))
+
+        def _status_cb(msg: str):
+            self.after(0, lambda: self.bgv_summary_lbl.configure(text=msg) if run_id == self._bgv_align_run_id else None)
+
+        def _worker():
+            plan = align_audio_to_video(audio_path, video_path, on_status=_status_cb)
+
+            def _apply():
+                if run_id != self._bgv_align_run_id:
+                    return
+                self._bgv_plan = plan
+                self._refresh_bgv_preview_table()
+
+            self.after(0, _apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _refresh_bgv_preview_table(self):
+        """Populates the detected cuts table after applying the current #OFFSET."""
+        if not hasattr(self, "bgv_tree"):
+            return
+        for item in self.bgv_tree.get_children():
+            self.bgv_tree.delete(item)
+
+        plan = self._bgv_plan
+        if plan is None:
+            self.bgv_summary_lbl.configure(text=self.i18n.t("bgv_summary_empty"))
+            return
+        if plan.error:
+            self.bgv_summary_lbl.configure(text=f"Error: {plan.error}")
+            return
+
+        offset_val = self._parse_bgv_offset()
+        if offset_val is None:
+            offset_val = 0.0
+
+        export_segs, total_dur = plan.build_export_segments(offset_val)
+        video_segs = [s for s in export_segs if not s.is_black_pad]
+        middle_cuts = max(0, len(video_segs) - 1)
+
+        if not plan.video_has_audio:
+            self.bgv_summary_lbl.configure(
+                text=self.i18n.t("bgv_summary_no_audio", dur=format_timestamp(total_dur))
+            )
+        else:
+            summary = self.i18n.t(
+                "bgv_summary_ready",
+                segs=len(export_segs),
+                cuts=middle_cuts,
+                dur=format_timestamp(total_dur),
+                conf=plan.mean_confidence * 100.0,
+            )
+            if plan.warning:
+                summary = f"{summary} — {plan.warning}"
+            self.bgv_summary_lbl.configure(text=summary)
+
+        for idx, seg in enumerate(export_segs):
+            tag = "even" if idx % 2 == 0 else "odd"
+            if seg.is_black_pad:
+                a_span = f"{seg.audio_start:+.3f}s → {seg.audio_end:+.3f}s" if seg.audio_start < 0 else f"{format_timestamp(seg.audio_start)} → {format_timestamp(seg.audio_end)}"
+                v_span = self.i18n.t("bgv_black_pad")
+                match_txt = "—"
+            else:
+                a_span = f"{format_timestamp(seg.audio_start)} → {format_timestamp(seg.audio_end)}"
+                v_span = f"{format_timestamp(seg.video_start)} → {format_timestamp(seg.video_end)}"
+                match_txt = f"{seg.confidence * 100:.0f}%" if plan.video_has_audio else "—"
+            self.bgv_tree.insert(
+                "",
+                "end",
+                values=(str(idx + 1), a_span, v_span, f"{seg.duration:.2f}s", match_txt),
+                tags=(tag,),
+            )
+
+    def _copy_bgv_bgchanges(self):
+        out_path = self._get_bgv_output_path()
+        if not out_path:
+            return
+        tag = format_bgchanges_tag(out_path)
+        self.clipboard_clear()
+        self.clipboard_append(tag)
+        self.status_lbl.configure(text=self.i18n.t("bpm_copied", val=tag))
+
+    def _on_bgv_export_progress(self, percent: float, status_text: str):
+        self._on_progress(percent, status_text, "", "")
+
+    def _cancel_active_job(self):
+        """Cancels whichever background job (Download, Convert, or BG Video Export) is active."""
+        if self._active_job_kind == "bgvideo":
+            self.bgv_exporter.cancel()
+        else:
+            self.downloader.cancel()
+        stopping = self.i18n.t("btn_stopping")
+        for btn_name in ("action_btn", "convert_btn", "bgv_export_btn"):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.configure(text=stopping, state="disabled")
+
+    def _start_bgv_export(self):
+        """Starts or cancels StepMania BG Video Xvid AVI export."""
+        if self._is_working:
+            self._cancel_active_job()
+            return
+
+        audio_path = self.bgv_audio_entry.get().strip()
+        video_path = self.bgv_video_entry.get().strip()
+        if not (audio_path and os.path.isfile(audio_path) and video_path and os.path.isfile(video_path)):
+            messagebox.showwarning(
+                self.i18n.t("dialog_missing_file_title"),
+                self.i18n.t("bgv_missing_files_msg"),
+            )
+            return
+
+        offset_val = self._parse_bgv_offset()
+        if offset_val is None:
+            messagebox.showwarning(
+                self.i18n.t("dialog_missing_file_title"),
+                self.i18n.t("bgv_offset_invalid"),
+            )
+            return
+
+        output_path = self._get_bgv_output_path()
+        if not output_path:
+            return
+
+        # If alignment hasn't finished yet, run it inline on the export thread first
+        plan = self._bgv_plan
+        if plan is None or plan.error or plan.audio_path != audio_path or plan.video_path != video_path:
+            self._active_job_kind = "bgvideo"
+            self.bgv_exporter.reset_cancel()
+            self._set_working_state(True, self.i18n.t("bgv_btn_cancel"))
+            self.complete_actions_frame.pack_forget()
+            self.progress_bar.set(0.05)
+            self.status_lbl.configure(text=self.i18n.t("bgv_summary_aligning"))
+            self.stats_lbl.configure(text="")
+
+            def _align_then_export():
+                fresh_plan = align_audio_to_video(audio_path, video_path)
+                self.after(0, lambda: (setattr(self, "_bgv_plan", fresh_plan), self._refresh_bgv_preview_table()))
+                if self.bgv_exporter.is_cancelled:
+                    self._on_complete(False, None, "Export cancelled by user.")
+                    return
+                if fresh_plan.error:
+                    self._on_complete(False, None, fresh_plan.error)
+                    return
+                self.bgv_exporter.start_export(fresh_plan, offset_val, output_path)
+
+            threading.Thread(target=_align_then_export, daemon=True).start()
+            return
+
+        self._active_job_kind = "bgvideo"
+        self._set_working_state(True, self.i18n.t("bgv_btn_cancel"))
+        self.complete_actions_frame.pack_forget()
+        self.progress_bar.set(0.05)
+        self.status_lbl.configure(text="Encoding StepMania BG Video (Xvid)...")
+        self.stats_lbl.configure(text="")
+        self.bgv_exporter.start_export(plan, offset_val, output_path)
+
     def _build_bpm_tab(self):
         """Constructs MixMeister-inspired BPM, 1st-Beat, Offset & Multi-BPM Analyzer tab."""
         tab = self.tab_bpm
@@ -1252,6 +1906,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if hasattr(self, "bpm_timeline_tree"):
             self.bpm_timeline_tree.tag_configure("odd", background=bg, foreground=fg)
             self.bpm_timeline_tree.tag_configure("even", background=alt_bg, foreground=fg)
+        if hasattr(self, "bgv_tree"):
+            self.bgv_tree.tag_configure("odd", background=bg, foreground=fg)
+            self.bgv_tree.tag_configure("even", background=alt_bg, foreground=fg)
 
     def _apply_bpm_mult_labels(self):
         """Updates localized Half / Normal / Double labels on the BPM scale segmented button."""
@@ -1468,6 +2125,21 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 widget.drop_target_register(DND_ALL)
                 widget.dnd_bind("<<Drop>>", self._on_bpm_drop)
 
+            # 4. BG Video Tab Drop Registration
+            bgv_targets = [
+                self.tab_bgvideo,
+                self.bgv_audio_entry,
+                self.bgv_video_entry,
+                self.bgv_tree,
+            ]
+            if hasattr(self.bgv_audio_entry, "_entry"):
+                bgv_targets.append(self.bgv_audio_entry._entry)
+            if hasattr(self.bgv_video_entry, "_entry"):
+                bgv_targets.append(self.bgv_video_entry._entry)
+            for widget in bgv_targets:
+                widget.drop_target_register(DND_ALL)
+                widget.dnd_bind("<<Drop>>", self._on_bgv_drop)
+
             # Hover visual feedback on drop zone
             self.drop_frame.dnd_bind("<<DropEnter>>", lambda e: self.drop_frame.configure(border_width=2, border_color=("#F6922E", "#EFAA43"), fg_color=("#F1E2CF", "#2B2822")))
             self.drop_frame.dnd_bind("<<DropLeave>>", lambda e: self.drop_frame.configure(border_width=1, border_color=("#DFCAB2", "#454034"), fg_color=("#F8F1E3", "#181612")))
@@ -1631,6 +2303,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             Tooltip(self.convert_editor_check, lambda: self.i18n.t("tt_fetch_editor")),
             Tooltip(self.auto_send_bpm_check, lambda: self.i18n.t("tt_fetch_auto_bpm")),
             Tooltip(self.update_engine_btn, lambda: self.i18n.t("tt_fetch_update")),
+            Tooltip(self.bgv_audio_entry, lambda: self.i18n.t("tt_bgv_audio")),
+            Tooltip(self.bgv_video_entry, lambda: self.i18n.t("tt_bgv_video")),
+            Tooltip(self.bgv_offset_entry, lambda: self.i18n.t("tt_bgv_offset")),
+            Tooltip(self.bgv_redetect_btn, lambda: self.i18n.t("tt_bgv_redetect")),
+            Tooltip(self.bgv_export_btn, lambda: self.i18n.t("tt_bgv_export")),
+            Tooltip(self.bgv_copy_tag_btn, lambda: self.i18n.t("tt_bgv_copy_tag")),
         ]
 
     def _refresh_localized_texts(self):
@@ -1649,6 +2327,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             btn.configure(text=self.i18n.t(self._tab_key_to_i18n[key]))
         self.convert_desc_lbl.configure(text=self.i18n.t("tab_desc_convert"))
         self.bpm_desc_lbl.configure(text=self.i18n.t("tab_desc_bpm"))
+        self.bgv_desc_lbl.configure(text=self.i18n.t("tab_desc_bgvideo"))
         self.download_desc_lbl.configure(text=self.i18n.t("tab_desc_download"))
 
         # Download tab
@@ -1704,6 +2383,31 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 self.bpm_sync_check_btn.configure(text=self.i18n.t("bpm_btn_sync_check"))
             self._apply_bpm_mult_labels()
             self._render_selected_bpm_details()
+
+        # BG Video tab
+        if hasattr(self, "bgv_audio_lbl"):
+            self.bgv_audio_lbl.configure(text=self.i18n.t("bgv_audio_label"))
+            self.bgv_video_lbl.configure(text=self.i18n.t("bgv_video_label"))
+            self.bgv_audio_entry.configure(placeholder_text=self.i18n.t("bgv_audio_placeholder"))
+            self.bgv_video_entry.configure(placeholder_text=self.i18n.t("bgv_video_placeholder"))
+            self.bgv_choose_audio_btn.configure(text=self.i18n.t("bgv_btn_choose_audio"))
+            self.bgv_choose_video_btn.configure(text=self.i18n.t("bgv_btn_choose_video"))
+            self.bgv_offset_lbl.configure(text=self.i18n.t("bgv_offset_label"))
+            self.bgv_redetect_btn.configure(text=self.i18n.t("bgv_btn_redetect"))
+            self.bgv_preset_lbl.configure(text=self.i18n.t("bgv_preset_badge"))
+            self.bgv_tree.heading("idx", text=self.i18n.t("bgv_col_idx"))
+            self.bgv_tree.heading("audio", text=self.i18n.t("bgv_col_audio"))
+            self.bgv_tree.heading("video", text=self.i18n.t("bgv_col_video"))
+            self.bgv_tree.heading("dur", text=self.i18n.t("bgv_col_dur"))
+            self.bgv_tree.heading("match", text=self.i18n.t("bgv_col_match"))
+            self.bgv_output_lbl.configure(text=self.i18n.t("bgv_output_label"))
+            self.bgv_save_as_btn.configure(text=self.i18n.t("bgv_btn_save_as"))
+            self.bgv_copy_tag_btn.configure(text=self.i18n.t("bgv_btn_copy_bgchanges"))
+            if not self._is_working:
+                self.bgv_export_btn.configure(text=self.i18n.t("bgv_btn_export"))
+            self._update_bgv_offset_hint()
+            self._update_bgv_output_label()
+            self._refresh_bgv_preview_table()
 
         # Header & Fetch extra controls
         if hasattr(self, "credits_btn"):
@@ -2134,8 +2838,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _toggle_download_action(self):
         """Starts or cancels download task."""
         if self._is_working:
-            self.downloader.cancel()
-            self.action_btn.configure(text=self.i18n.t("btn_stopping"), state="disabled")
+            self._cancel_active_job()
             return
 
         url = self.url_entry.get().strip()
@@ -2174,8 +2877,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _start_standalone_convert(self):
         """Starts standalone video or OGG-to-WAV conversion."""
         if self._is_working:
-            self.downloader.cancel()
-            self.convert_btn.configure(text=self.i18n.t("btn_stopping"), state="disabled")
+            self._cancel_active_job()
             return
 
         input_path = self.convert_file_entry.get().strip()
@@ -2215,6 +2917,14 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 text_color="#FFFFFF",
                 state="normal",
             )
+            if hasattr(self, "bgv_export_btn"):
+                self.bgv_export_btn.configure(
+                    text=cancel_text or self.i18n.t("bgv_btn_cancel"),
+                    fg_color=("#AC3037", "#AA363A"),
+                    hover_color=("#8F252B", "#8F252B"),
+                    text_color="#FFFFFF",
+                    state="normal",
+                )
         else:
             self.action_btn.configure(
                 text=self.i18n.t("btn_download"),
@@ -2231,6 +2941,14 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 text_color=("#311C0F", "#241808"),
                 state="normal",
             )
+            if hasattr(self, "bgv_export_btn"):
+                self.bgv_export_btn.configure(
+                    text=self.i18n.t("bgv_btn_export"),
+                    fg_color=("#F6922E", "#EFAA43"),
+                    hover_color=("#E07E1C", "#D9952E"),
+                    text_color=("#311C0F", "#241808"),
+                    state="normal",
+                )
 
     # ----------------------------------------------------
     # Downloader Callbacks (Thread-Safe via root.after)

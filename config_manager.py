@@ -21,7 +21,7 @@ class ConfigManager:
         "auto_send_bpm": False,         # auto-send fetched MP3/WAV to BPM Analyzer
         "theme": "Dark",                # "Dark", "Light", "System"
         "language": "pl",               # "en", "pl", "ja"
-        "tab_order": ["convert", "bpm", "download"],
+        "tab_order": ["convert", "bpm", "bgvideo", "download"],
         "keep_original_after_convert": True,
         "custom_ffmpeg_path": ""
     }
@@ -73,17 +73,26 @@ class ConfigManager:
                 except Exception:
                     pass
 
-        # Ensure tab_order is a valid permutation of the 3 tabs
-        default_tabs = ["convert", "bpm", "download"]
-        saved_tabs = self._settings.get("tab_order")
-        if (
-            not isinstance(saved_tabs, list)
-            or len(saved_tabs) != len(default_tabs)
-            or set(saved_tabs) != set(default_tabs)
-        ):
-            self._settings["tab_order"] = list(default_tabs)
-
+        self._normalize_tab_order()
         return self._settings
+
+    def _normalize_tab_order(self) -> None:
+        """Ensures tab_order contains all known tabs, migrating older 3-tab configs."""
+        default_tabs = ["convert", "bpm", "bgvideo", "download"]
+        saved_tabs = self._settings.get("tab_order")
+        if not isinstance(saved_tabs, list):
+            self._settings["tab_order"] = list(default_tabs)
+            return
+        seen = set()
+        deduped = []
+        for t in saved_tabs:
+            if t in default_tabs and t not in seen:
+                seen.add(t)
+                deduped.append(t)
+        for t in default_tabs:
+            if t not in seen:
+                deduped.append(t)
+        self._settings["tab_order"] = deduped
 
     def save(self) -> bool:
         """Persists current settings to disk."""
@@ -97,16 +106,7 @@ class ConfigManager:
 
     def get(self, key: str, default: Any = None) -> Any:
         """Retrieves a configuration value."""
-        # Ensure tab_order is a valid permutation of the 3 tabs
-        default_tabs = ["convert", "bpm", "download"]
-        saved_tabs = self._settings.get("tab_order")
-        if (
-            not isinstance(saved_tabs, list)
-            or len(saved_tabs) != len(default_tabs)
-            or set(saved_tabs) != set(default_tabs)
-        ):
-            self._settings["tab_order"] = list(default_tabs)
-
+        self._normalize_tab_order()
         return self._settings.get(key, default if default is not None else self.DEFAULT_SETTINGS.get(key))
 
     def set(self, key: str, value: Any, auto_save: bool = True) -> None:
@@ -117,14 +117,5 @@ class ConfigManager:
 
     def get_all(self) -> Dict[str, Any]:
         """Returns a copy of all current settings."""
-        # Ensure tab_order is a valid permutation of the 3 tabs
-        default_tabs = ["convert", "bpm", "download"]
-        saved_tabs = self._settings.get("tab_order")
-        if (
-            not isinstance(saved_tabs, list)
-            or len(saved_tabs) != len(default_tabs)
-            or set(saved_tabs) != set(default_tabs)
-        ):
-            self._settings["tab_order"] = list(default_tabs)
-
+        self._normalize_tab_order()
         return self._settings.copy()
