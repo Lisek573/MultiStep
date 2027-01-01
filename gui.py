@@ -2382,8 +2382,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         parts = [
             "MultiStep — Rhythm Game Multitool",
             "Licensed under the MIT License.",
-            "",
-            "Sync Fingerprint visualization inspired by +9ms or Null? (telperion/nine-or-null) and beware's beat digest concept.",
+            "Created by the community, for the community. Maintained by Lisek. Source available at https://github.com/Lisek573/MultiStep/",
             "",
             "============================================================",
             "",
